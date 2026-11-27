@@ -22,8 +22,8 @@ import json
 import tempfile
 import warnings
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 from functools import partial
-from multiprocessing import Pool
 from typing import TYPE_CHECKING, Literal, Callable, Optional, Union
 
 import numpy as np
@@ -104,6 +104,21 @@ def parse_path(path: Union[str, 'PathLike'],
             raise KrakenInputException(f'No text for ground truth line {path}.')
 
     return {'image': path, 'lines': [{'text': gt}]}
+
+
+class _SerialExecutor:
+    """
+    In-process stand-in for a ProcessPoolExecutor.
+    """
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    @staticmethod
+    def map(fn, iterable):
+        return map(fn, iterable)
 
 
 def build_binary_dataset(files: Optional[list[Union[str, 'PathLike', 'Segmentation']]] = None,
@@ -284,49 +299,33 @@ def build_binary_dataset(files: Optional[list[Union[str, 'PathLike', 'Segmentati
 
     line_cache = []
     logger.info('Writing lines to temporary file.')
-    with tempfile.TemporaryDirectory() as tmp_output_dir:
+    if num_workers and num_workers > 1:
+        logger.info(f'Spinning up processing pool with {num_workers} workers.')
+        executor = ProcessPoolExecutor(num_workers)
+    else:
+        executor = _SerialExecutor()
+
+    with tempfile.TemporaryDirectory() as tmp_output_dir, executor:
         tmp_file = tmp_output_dir + '/dataset.arrow'
         with pa.OSFile(tmp_file, 'wb') as sink:
             with pa.ipc.new_file(sink, schema) as writer:
+                for page_lines, im_mode in executor.map(extract_fn, docs):
+                    if page_lines:
+                        line_cache.extend(page_lines)
+                        # comparison RGB(A) > L > 1
+                        if im_mode > metadata['lines']['im_mode']:
+                            metadata['lines']['im_mode'] = im_mode
 
-                if num_workers and num_workers > 1:
-                    logger.info(f'Spinning up processing pool with {num_workers} workers.')
-                    with Pool(num_workers) as pool:
-                        for page_lines, im_mode in pool.imap_unordered(extract_fn, docs):
-                            if page_lines:
-                                line_cache.extend(page_lines)
-                                # comparison RGB(A) > L > 1
-                                if im_mode > metadata['lines']['im_mode']:
-                                    metadata['lines']['im_mode'] = im_mode
-
-                            if len(line_cache) >= recordbatch_size:
-                                logger.info(f'Flushing {len(line_cache)} lines into {tmp_file}.')
-                                rbatch, counts = _make_record_batch(line_cache)
-                                metadata['lines']['counts'].update({'all': counts[0],
-                                                                    'train': counts[1],
-                                                                    'validation': counts[2],
-                                                                    'test': counts[3]})
-                                writer.write(rbatch)
-                                callback(len(line_cache), num_lines)
-                                line_cache = []
-                else:
-                    for page_lines, im_mode in map(extract_fn, docs):
-                        if page_lines:
-                            line_cache.extend(page_lines)
-                            # comparison RGB(A) > L > 1
-                            if im_mode > metadata['lines']['im_mode']:
-                                metadata['lines']['im_mode'] = im_mode
-
-                        if len(line_cache) >= recordbatch_size:
-                            logger.info(f'Flushing {len(line_cache)} lines into {tmp_file}.')
-                            rbatch, counts = _make_record_batch(line_cache)
-                            metadata['lines']['counts'].update({'all': counts[0],
-                                                                'train': counts[1],
-                                                                'validation': counts[2],
-                                                                'test': counts[3]})
-                            writer.write(rbatch)
-                            callback(len(line_cache), num_lines)
-                            line_cache = []
+                    if len(line_cache) >= recordbatch_size:
+                        logger.info(f'Flushing {len(line_cache)} lines into {tmp_file}.')
+                        rbatch, counts = _make_record_batch(line_cache)
+                        metadata['lines']['counts'].update({'all': counts[0],
+                                                            'train': counts[1],
+                                                            'validation': counts[2],
+                                                            'test': counts[3]})
+                        writer.write(rbatch)
+                        callback(len(line_cache), num_lines)
+                        line_cache = []
 
                 if line_cache:
                     logger.info(f'Flushing last {len(line_cache)} lines into {tmp_file}.')
