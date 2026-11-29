@@ -1570,10 +1570,8 @@ def extract_polygons(im: Image.Image,
         else:
             angle = 0
         for line in bounds.lines:
-            box = line.bbox
-            if isinstance(box, tuple):
-                box = list(box)
-            if (box < [0, 0, 0, 0] or box[::2] >= [im.size[0], im.size[0]] or box[1::2] >= [im.size[1], im.size[1]]):
-                logger.error('bbox {} is outside of image bounds {}'.format(box, im.size))
+            x0, y0, x1, y1 = line.bbox
+            if x0 < 0 or y0 < 0 or x0 >= im.width or y0 >= im.height or x1 > im.width or y1 > im.height or x0 > x1 or y0 > y1:
+                logger.error(f'bbox {line.bbox} is outside of image bounds {im.size}')
                 raise ValueError('Line outside of image bounds')
-            yield im.crop(box).rotate(angle, expand=True), line
+            yield im.crop(line.bbox).rotate(angle, expand=True), line
