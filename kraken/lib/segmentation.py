@@ -490,7 +490,7 @@ def vectorize_regions(im: np.ndarray, threshold: float = 0.5):
         boundaries = [boundaries.boundary.simplify(10)]
     else:
         boundaries = [x.boundary.simplify(10) for x in boundaries.geoms]
-    return [np.array(x.coords, dtype=np.uint)[:, [1, 0]].tolist() for x in boundaries]
+    return [np.clip(x.coords, 0, (im.shape[0] - 1, im.shape[1] - 1)).astype(np.uint)[:, [1, 0]].tolist() for x in boundaries]
 
 
 def _rotate(image: _T_pil_or_np,
@@ -753,7 +753,7 @@ def _calc_roi(line, bounds, baselines, suppl_obj, p_dir):
     # find orthogonal (to linear regression) intersects with adjacent objects to complete roi
     env_up = _closest_intersects(ip_line, upper_bounds_intersects, side_a)
     env_bottom = _closest_intersects(ip_line, bottom_bounds_intersects, side_b)
-    return np.array(env_up, dtype='uint'), np.array(env_bottom, dtype='uint'), ip_line
+    return np.clip(env_up, 0, bounds).astype('uint'), np.clip(env_bottom, 0, bounds).astype('uint'), ip_line
 
 
 def calculate_polygonal_environment(im: Image.Image = None,
@@ -805,6 +805,8 @@ def calculate_polygonal_environment(im: Image.Image = None,
         # rescale suppl_obj
         if suppl_obj is not None:
             suppl_obj = [(np.array(bl) * scale).astype('int').tolist() for bl in suppl_obj]
+    else:
+        scale = None
 
     if im_feats is None:
         bounds = np.array(im.size, dtype=float) - 1
@@ -852,7 +854,7 @@ def calculate_polygonal_environment(im: Image.Image = None,
             polygons.append(None)
 
     if scale is not None:
-        polygons = [(np.array(pol) / scale).astype('uint').tolist() if pol is not None else None for pol in polygons]
+        polygons = [np.clip(np.array(pol) / scale, 0, (w - 1, h - 1)).astype('uint').tolist() if pol is not None else None for pol in polygons]
     return polygons
 
 
