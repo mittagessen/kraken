@@ -5,7 +5,8 @@ line and Segmentation records.
 """
 import unittest
 
-from kraken.containers import BaselineLine, BBoxLine, Region, Segmentation
+from kraken.containers import (BaselineLine, BaselineOCRRecord, BBoxLine,
+                               BBoxOCRRecord, Region, Segmentation)
 
 
 SHARED_KWARGS = dict(
@@ -310,4 +311,41 @@ class TestSegmentationCasts(unittest.TestCase):
         out = seg.to_bbox()
         self.assertEqual(out.type, 'bbox')
         self.assertEqual(out.lines, [])
+
+
+class TestOCRRecordReorder(unittest.TestCase):
+    """
+    Test that BaselineOCRRecord and BBoxOCRRecord preserve line fields and
+    fall back to line base_dir during BiDi reordering.
+    """
+
+    def test_baseline_reorder_preserves_fields(self):
+        line = BaselineLine(
+            baseline=[(0, 20), (100, 20)],
+            boundary=[(0, 0), (100, 0), (100, 30), (0, 30)],
+            id='l1',
+            base_dir='R',
+            language=['ara'],
+            regions=['r1'],
+        )
+        rec = BaselineOCRRecord('123 abc', [(i * 10, (i + 1) * 10) for i in range(7)], [0.9] * 7, line)
+        reordered = rec.logical_order()
+        self.assertEqual(reordered.language, ['ara'])
+        self.assertEqual(reordered.base_dir, 'R')
+        self.assertEqual(reordered._line_base_dir, 'R')
+
+    def test_bbox_reorder_preserves_fields(self):
+        line = BBoxLine(
+            bbox=(0, 0, 30, 100),
+            id='l1',
+            base_dir='R',
+            language=['heb'],
+            text_direction='vertical-rl',
+        )
+        cuts = [((0, i * 10), (30, i * 10), (30, (i + 1) * 10), (0, (i + 1) * 10)) for i in range(3)]
+        rec = BBoxOCRRecord('abc', cuts, [0.9] * 3, line)
+        reordered = rec.logical_order()
+        self.assertEqual(reordered.language, ['heb'])
+        self.assertEqual(reordered.text_direction, 'vertical-rl')
+        self.assertEqual(reordered.base_dir, 'R')
 

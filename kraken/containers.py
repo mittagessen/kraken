@@ -580,8 +580,9 @@ class BaselineOCRRecord(ocr_record, BaselineLine):
         """
         Reorder the record using the BiDi algorithm.
         """
+        eff_dir = base_dir if base_dir in ('L', 'R') else (self.base_dir if self.base_dir in ('L', 'R') else self._line_base_dir)
         prediction, order = get_display_map(self._prediction,
-                                            base_dir if base_dir in ('L', 'R') else None)
+                                            eff_dir if eff_dir in ('L', 'R') else None)
         cuts = [self._cuts[idx] for idx in order]
         confidences = [self._confidences[idx] for idx in order]
         line = BaselineLine(id=self.id,
@@ -592,13 +593,14 @@ class BaselineOCRRecord(ocr_record, BaselineLine):
                             imagename=self.imagename,
                             tags=self.tags,
                             split=self.split,
-                            regions=self.regions)
+                            regions=self.regions,
+                            language=self.language)
 
         rec = BaselineOCRRecord(prediction=prediction,
                                 cuts=cuts,
                                 confidences=confidences,
                                 line=line,
-                                base_dir=base_dir,
+                                base_dir=eff_dir,
                                 display_order=not self._display_order,
                                 logits=self.logits,
                                 image=self.image)
@@ -734,8 +736,9 @@ class BBoxOCRRecord(ocr_record, BBoxLine):
             return self._reorder(base_dir)
 
     def _reorder(self, base_dir: Optional[Literal['L', 'R']] = None) -> 'BBoxOCRRecord':
+        eff_dir = base_dir if base_dir in ('L', 'R') else (self.base_dir if self.base_dir in ('L', 'R') else self._line_base_dir)
         prediction, order = get_display_map(self.prediction,
-                                            base_dir if base_dir in ('L', 'R') else None)
+                                            eff_dir if eff_dir in ('L', 'R') else None)
         cuts = [self.cuts[idx] for idx in order]
         confidences = [self.confidences[idx] for idx in order]
         # carry over whole line information
@@ -746,12 +749,14 @@ class BBoxOCRRecord(ocr_record, BBoxLine):
                         imagename=self.imagename,
                         tags=self.tags,
                         split=self.split,
-                        regions=self.regions)
+                        regions=self.regions,
+                        language=self.language,
+                        text_direction=self.text_direction)
         rec = BBoxOCRRecord(prediction=prediction,
                             cuts=cuts,
                             confidences=confidences,
                             line=line,
-                            base_dir=base_dir,
+                            base_dir=eff_dir,
                             display_order=not self._display_order,
                             logits=self.logits,
                             image=self.image)
