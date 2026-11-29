@@ -349,3 +349,22 @@ class TestOCRRecordReorder(unittest.TestCase):
         self.assertEqual(reordered.text_direction, 'vertical-rl')
         self.assertEqual(reordered.base_dir, 'R')
 
+    def test_indexing_slicing_and_missing_boundary(self):
+        bl_no_bound = BaselineLine(id='l1', baseline=[(0, 10), (50, 10)], boundary=None)
+        rec_bl = BaselineOCRRecord('abc', [(0, 10), (10, 20), (20, 30)], [0.8, 0.9, 1.0], bl_no_bound)
+        self.assertEqual(rec_bl.cuts, ((), (), ()))
+        self.assertEqual(rec_bl[0], ('a', (), 0.8))
+        self.assertEqual(list(rec_bl), [('a', (), 0.8), ('b', (), 0.9), ('c', (), 1.0)])
+        self.assertEqual(rec_bl[0:2][0], 'ab')
+        self.assertEqual(rec_bl[0:2][1], ())
+        self.assertEqual(rec_bl[2:2], ('', (), 0.0))
+        with self.assertRaises(IndexError):
+            _ = rec_bl[-4]
+
+        bx = BBoxLine(id='l2', bbox=(0, 0, 30, 10))
+        cuts = [((i * 10, 0), ((i + 1) * 10, 0), ((i + 1) * 10, 10), (i * 10, 10)) for i in range(3)]
+        rec_bx = BBoxOCRRecord('abc', cuts, [0.8, 0.9, 1.0], bx)
+        self.assertEqual(rec_bx[1:1], ('', (), 0.0))
+        with self.assertRaises(IndexError):
+            _ = rec_bx[-4]
+

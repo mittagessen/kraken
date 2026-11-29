@@ -485,7 +485,7 @@ class BaselineOCRRecord(ocr_record, BaselineLine):
             self._polygon_cuts, self._intersection_cache, self._bl_length = precompute_polygon_sections(
                 self.baseline, self.boundary, self._cuts)
         else:
-            self._polygon_cuts, self._intersection_cache, self._bl_length = [], {}, 0.0
+            self._polygon_cuts, self._intersection_cache, self._bl_length = [() for _ in self._cuts], {}, 0.0
 
     def __repr__(self) -> str:
         return f'pred: {self.prediction} baseline: {self.baseline} boundary: {self.boundary} confidences: {self.confidences}'
@@ -500,10 +500,11 @@ class BaselineOCRRecord(ocr_record, BaselineLine):
             raise StopIteration
 
     def _get_raw_item(self, key: int):
+        orig_key = key
         if key < 0:
             key += len(self)
-        if key >= len(self):
-            raise IndexError('Index (%d) is out of range' % key)
+        if key < 0 or key >= len(self):
+            raise IndexError('Index (%d) is out of range' % orig_key)
         return (self.prediction[key],
                 self._cuts[key],
                 self.confidences[key])
@@ -512,8 +513,13 @@ class BaselineOCRRecord(ocr_record, BaselineLine):
         if isinstance(key, slice):
             indices = range(*key.indices(len(self)))
             recs = [self._get_raw_item(i) for i in indices]
+            if not recs:
+                return ('', (), 0.0)
             prediction = ''.join([x[0] for x in recs])
-            flat_offsets = sum((tuple(x[1]) for x in recs), ())
+            confidence = np.mean([x[2] for x in recs])
+            if not self.baseline or not self.boundary:
+                return (prediction, (), confidence)
+            flat_offsets = [d for x in recs for d in x[1]]
             min_d = min(flat_offsets)
             max_d = max(flat_offsets)
             eps = np.finfo(float).eps
@@ -527,13 +533,13 @@ class BaselineOCRRecord(ocr_record, BaselineLine):
                 cut = tuple(o)
             else:
                 cut = compute_polygon_section(self.baseline, self.boundary, min_d, max_d)
-            confidence = np.mean([x[2] for x in recs])
             return (prediction, cut, confidence)
         elif isinstance(key, int):
+            orig_key = key
             if key < 0:
                 key += len(self)
-            if key >= len(self):
-                raise IndexError('Index (%d) is out of range' % key)
+            if key < 0 or key >= len(self):
+                raise IndexError('Index (%d) is out of range' % orig_key)
             return (self.prediction[key],
                     self._polygon_cuts[key],
                     self.confidences[key])
@@ -678,10 +684,11 @@ class BBoxOCRRecord(ocr_record, BBoxLine):
             raise StopIteration
 
     def _get_raw_item(self, key: int):
+        orig_key = key
         if key < 0:
             key += len(self)
-        if key >= len(self):
-            raise IndexError('Index (%d) is out of range' % key)
+        if key < 0 or key >= len(self):
+            raise IndexError('Index (%d) is out of range' % orig_key)
         return (self.prediction[key],
                 self.cuts[key],
                 self.confidences[key])
@@ -689,6 +696,8 @@ class BBoxOCRRecord(ocr_record, BBoxLine):
     def __getitem__(self, key: Union[int, slice]):
         if isinstance(key, slice):
             recs = [self._get_raw_item(i) for i in range(*key.indices(len(self)))]
+            if not recs:
+                return ('', (), 0.0)
             prediction = ''.join([x[0] for x in recs])
             box = [x[1] for x in recs]
             flat_box = [point for pol in box for point in pol]
