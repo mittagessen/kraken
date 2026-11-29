@@ -220,11 +220,8 @@ class PytorchCodec(object):
         for x in rm_candidates.keys():
             c2l_cand.pop(x)
         # remove labels from candidate list that are in use for other decodings
-        rm_labels = [label for v in rm_candidates.values() for label in v]
-        for v in c2l_cand.values():
-            for label in rm_labels:
-                if label in v:
-                    rm_labels.remove(label)
+        used_labels = {label for v in c2l_cand.values() for label in v}
+        rm_labels = {label for v in rm_candidates.values() for label in v} - used_labels
         # iteratively remove labels, decrementing subsequent labels to close
         # (new) holes in the codec.
         offset_rm_labels = [v - idx for idx, v in enumerate(sorted(set(rm_labels)))]

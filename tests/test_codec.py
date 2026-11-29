@@ -159,3 +159,14 @@ class TestCodec(unittest.TestCase):
         new_codec, del_labels = self.codecs['o2o'].merge(merge_codec)
         self.assertEqual(del_labels, {2})
         self.assertEqual(new_codec.c2l, {'a': [1]})
+
+    def test_codec_merge_shared_multilabel(self):
+        """
+        Test merging when removed multi-label sequences share labels with
+        retained sequences.
+        """
+        c1 = codec.PytorchCodec({'ab': [1, 2, 4], 'ac': [1, 3], 'cd': [1, 2, 3]})
+        c2 = codec.PytorchCodec({'cd': [1, 2, 3]})
+        new_codec, del_labels = c1.merge(c2)
+        self.assertEqual(del_labels, {4})
+        self.assertEqual(new_codec.c2l, {'cd': [1, 2, 3]})
