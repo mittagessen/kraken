@@ -82,7 +82,7 @@ def _reading_order(lines: Sequence[tuple[slice, slice]], text_direction: Literal
         return u[0].start < v[0].start
 
     def _left_of(u, v):
-        return u[1].stop < v[1].start
+        return u[1].stop <= v[1].start
 
     def _separates(w, u, v):
         if w == u or w == v:
@@ -91,13 +91,13 @@ def _reading_order(lines: Sequence[tuple[slice, slice]], text_direction: Literal
             return 0
         if w[0].start > max(u[0].stop, v[0].stop):
             return 0
-        if w[1].start < u[1].stop and w[1].stop > v[1].start:
+        if w[1].start < min(u[1].stop, v[1].stop) and w[1].stop > max(u[1].start, v[1].start):
             return 1
         return 0
 
     if text_direction == 'rl':
         def horizontal_order(u, v):
-            return not _left_of(u, v)
+            return _left_of(v, u)
     else:
         horizontal_order = _left_of
 
@@ -106,10 +106,9 @@ def _reading_order(lines: Sequence[tuple[slice, slice]], text_direction: Literal
             if _x_overlaps(u, v):
                 if _above(u, v):
                     order[i, j] = 1
-            else:
+            elif i != j and horizontal_order(u, v):
                 if [w for w in lines if _separates(w, u, v)] == []:
-                    if horizontal_order(u, v):
-                        order[i, j] = 1
+                    order[i, j] = 1
     return order
 
 
