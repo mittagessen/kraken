@@ -1520,17 +1520,14 @@ def extract_polygons(im: Image.Image,
                 # calculate bounding polygon destination points :
                 # diff[k, p] = baseline[k] - polygon[p]
                 poly_bl_diff = full_polygon[None, :] - baseline[:-1, None]
-                # local x coordinates of polygon points on baseline segments
-                # x[k, p] = (baseline[k] - polygon[p]) . (baseline[k+1] - baseline[k]) / |baseline[k+1] - baseline[k]|
+                # local x and signed y coordinates of polygon points on baseline segments
                 poly_bl_x = np.einsum('kpm,km->kp', poly_bl_diff, diff_bl_normed)
-                # distance to baseline segments
-                poly_bl_segdist = np.maximum(-poly_bl_x, poly_bl_x - diff_bl_norms[:, None])
-                # closest baseline segment index
-                poly_closest_bl = np.argmin((poly_bl_segdist), axis=0)
+                dx = np.maximum(0.0, np.maximum(-poly_bl_x, poly_bl_x - diff_bl_norms[:, None]))
+                dy = diff_bl_normed[:, None, 0] * poly_bl_diff[..., 1] - diff_bl_normed[:, None, 1] * poly_bl_diff[..., 0]
+                # closest baseline segment index by 2D Euclidean distance
+                poly_closest_bl = np.argmin(dx ** 2 + dy ** 2, axis=0)
                 poly_bl_x = poly_bl_x[poly_closest_bl, np.arange(l_poly)]
-                poly_bl_diff = poly_bl_diff[poly_closest_bl, np.arange(l_poly)]
-                # signed distance between polygon points and baseline segments (to get y coordinates)
-                poly_bl_y = np.cross(diff_bl_normed[poly_closest_bl], poly_bl_diff)
+                poly_bl_y = dy[poly_closest_bl, np.arange(l_poly)]
                 # final destination points
                 pol_dst_pts = np.array(
                     [cum_lens[poly_closest_bl] + poly_bl_x, poly_bl_y]
