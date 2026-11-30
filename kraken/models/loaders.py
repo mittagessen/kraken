@@ -233,9 +233,10 @@ def load_coreml(path: Union[str, PathLike], tasks: Optional[Sequence[_T_tasks]] 
     # construct state dict
     weights = {}
     spec = mlmodel.get_spec().neuralNetwork.layers
-    from ._coreml import _coreml_parsers
+    from ._coreml import _collect_vgsl_leaves, _coreml_parsers
+    leaves = _collect_vgsl_leaves(model.nn)
     for cml_parser in _coreml_parsers:
-        weights.update(cml_parser(spec))
+        weights.update(cml_parser(spec, leaves))
 
     try:
         model.load_state_dict(weights)

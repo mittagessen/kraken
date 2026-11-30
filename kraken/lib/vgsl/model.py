@@ -190,7 +190,7 @@ class TorchVGSLModel(nn.Module,
         blocks = vgsl.split(' ')
         self.named_spec.append(blocks[0])
         pattern = re.compile(r'(\d+),(\d+),(\d+),(\d+)')
-        m = pattern.match(blocks.pop(0))
+        m = pattern.fullmatch(blocks.pop(0))
         if not m:
             raise ValueError('Invalid input spec.')
         batch, height, width, channels = [int(x) for x in m.groups()]
@@ -243,7 +243,7 @@ class TorchVGSLModel(nn.Module,
         else:
             return named_spec, nn, oshape
 
-    def append(self, idx: int, spec: str) -> None:
+    def append(self, idx: Optional[int], spec: str) -> None:
         """
         Splits a model at layer `idx` and append layers `spec`.
 
@@ -254,19 +254,24 @@ class TorchVGSLModel(nn.Module,
                        select the whole layer stack set idx to None.
             spec (str): VGSL spec without input block to append to model.
         """
-        self.nn = self.nn[:idx]
-        self.idx = idx - 1
+        if idx is None:
+            init_start = len(self.nn)
+        else:
+            self.nn = self.nn[:idx]
+            self.idx = idx - 1
+            self.named_spec = self.named_spec[:idx + 1]
+            init_start = idx
         spec = spec[1:-1]
         blocks = spec.split(' ')
-        self.named_spec = self.named_spec[:idx + 1]
-        named_spec, nn, self.output = self._parse(self.nn[-1].output_shape, blocks)
+        prev_shape = self.input if len(self.nn) == 0 else self.nn[-1].output_shape
+        named_spec, nn, self.output = self._parse(prev_shape, blocks)
         self.named_spec.extend(str(x) for x in named_spec)
         for module in nn.named_children():
             self.nn.add_module(*module)
         self.spec = '[' + ' '.join(self.named_spec) + ']'
         if getattr(self, 'user_metadata', None) is not None:
             self.user_metadata['vgsl'] = self.spec
-        self.init_weights(slice(idx, -1))
+        self.init_weights(slice(init_start, None))
 
     @classmethod
     def load_model(cls, path: Union[str, PathLike]):
@@ -558,8 +563,9 @@ class TorchVGSLModel(nn.Module,
             raise ValueError('last layer is neither linear nor convolutional layer')
         logger.debug('Resizing output layer to {}'.format(output_size))
         self.nn[-1].resize(output_size, del_indices)
+        self.output = (self.output[0], output_size, *self.output[2:])
         pattern = re.compile(r'(O)(?P<name>{\w+})?(?P<dim>2|1|0)(?P<type>l|s|c)(?P<aug>a)?(?P<out>\d+)')
-        m = pattern.match(self.named_spec[-1])
+        m = pattern.fullmatch(self.named_spec[-1])
         if not m:
             raise ValueError('Output specification is not parsable')
         aug = m.group('aug') if m.group('aug') else ''
@@ -578,7 +584,7 @@ class TorchVGSLModel(nn.Module,
         Builds an LSTM/GRU layer returning number of outputs and layer.
         """
         pattern = re.compile(r'(?P<type>L|G)(?P<dir>f|r|b)(?P<dim>x|y)(?P<sum>s)?(?P<legacy>c|o)?(?P<name>{\w+})?(?P<out>\d+)')
-        m = pattern.match(blocks[idx])
+        m = pattern.fullmatch(blocks[idx])
         if not m:
             return None, None, None
         type = m.group('type')
@@ -604,7 +610,7 @@ class TorchVGSLModel(nn.Module,
                       target_output_shape: Optional[tuple[int, int, int, int]] = None) -> Union[tuple[None, None, None],
                                                                                                 tuple[tuple[int, int, int, int], str, Callable]]:
         pattern = re.compile(r'(?P<type>Do)(?P<name>{\w+})?(?P<p>(\d+(\.\d*)?|\.\d+))?(,(?P<dim>\d+))?')
-        m = pattern.match(blocks[idx])
+        m = pattern.fullmatch(blocks[idx])
         if not m:
             return None, None, None
         prob = float(m.group('p')) if m.group('p') else 0.5
@@ -621,7 +627,7 @@ class TorchVGSLModel(nn.Module,
                        target_output_shape: Optional[tuple[int, int, int, int]] = None) -> Union[tuple[None, None, None],
                                                                                                  tuple[tuple[int, int, int, int], str, Callable]]:
         pattern = re.compile(r'(?P<type>A)(?P<name>{\w+})?(?P<dim>\d+),(?P<chunk_size>\d+)')
-        m = pattern.match(blocks[idx])
+        m = pattern.fullmatch(blocks[idx])
         if not m:
             return None, None, None
         dim_map = {0: 0, 1: 2, 2: 3, 3: 1}
@@ -642,7 +648,7 @@ class TorchVGSLModel(nn.Module,
                        target_output_shape: Optional[tuple[int, int, int, int]] = None) -> Union[tuple[None, None, None],
                                                                                                  tuple[tuple[int, int, int, int], str, Callable]]:
         pattern = re.compile(r'(?P<type>I)(?P<name>{\w+})?')
-        m = pattern.match(blocks[idx])
+        m = pattern.fullmatch(blocks[idx])
         if not m:
             return None, None, None
         fn = layers.Identity()
@@ -657,7 +663,7 @@ class TorchVGSLModel(nn.Module,
                         target_output_shape: Optional[tuple[int, int, int, int]] = None) -> Union[tuple[None, None, None],
                                                                                                   tuple[tuple[int, int, int, int], str, Callable]]:
         pattern = re.compile(r'(?P<type>Gn)(?P<name>{\w+})?(?P<groups>\d+)')
-        m = pattern.match(blocks[idx])
+        m = pattern.fullmatch(blocks[idx])
         if not m:
             return None, None, None
         groups = int(m.group('groups'))
@@ -676,7 +682,7 @@ class TorchVGSLModel(nn.Module,
         Builds a Wav2Vec2 masking layer.
         """
         pattern = re.compile(r'(?P<type>W)(?P<name>{\w+})(?P<final_dim>\d+),(?P<mask_width>\d+),(?P<mask_prob>(\d+(\.\d*)?|\.\d+)),(?P<num_negatives>\d+)')
-        m = pattern.match(blocks[idx])
+        m = pattern.fullmatch(blocks[idx])
         if not m:
             return None, None, None
         final_dim = int(m.group('final_dim'))
@@ -701,7 +707,7 @@ class TorchVGSLModel(nn.Module,
         """
         pattern = re.compile(r'(?P<type>C)(?P<trans>T)?(?P<nl>s|t|r|l|lr|m)(?P<name>{\w+})?(\d+),'
                              r'(\d+),(?P<out>\d+)(,(?P<stride_y>\d+),(?P<stride_x>\d+))?(,(?P<dilation_y>\d+),(?P<dilation_x>\d+))?')
-        m = pattern.match(blocks[idx])
+        m = pattern.fullmatch(blocks[idx])
         if not m:
             return None, None, None
         transposed = m.group('trans') is not None
@@ -726,7 +732,7 @@ class TorchVGSLModel(nn.Module,
         Builds a maxpool layer.
         """
         pattern = re.compile(r'(?P<type>Mp)(?P<name>{\w+})?(\d+),(\d+)(?:,(\d+),(\d+))?')
-        m = pattern.match(blocks[idx])
+        m = pattern.fullmatch(blocks[idx])
         if not m:
             return None, None, None
         kernel_size = (int(m.group(3)), int(m.group(4)))
@@ -748,7 +754,7 @@ class TorchVGSLModel(nn.Module,
         """
         pattern = re.compile(r'(?P<type>S)(?P<name>{\w+})?(?P<dim>\d+)\((?P<part_a>\d+)x'
                              r'(?P<part_b>\d+)\)(?P<high>\d+),(?P<low>\d+)')
-        m = pattern.match(blocks[idx])
+        m = pattern.fullmatch(blocks[idx])
         if not m:
             return None, None, None
         src_dim = int(m.group('dim'))
@@ -787,7 +793,7 @@ class TorchVGSLModel(nn.Module,
         Builds an output layer.
         """
         pattern = re.compile(r'(O)(?P<name>{\w+})?(?P<dim>2|1|0)(?P<type>l|s|c)(?P<aug>a)?(?P<out>\d+)')
-        m = pattern.match(blocks[idx])
+        m = pattern.fullmatch(blocks[idx])
         if not m:
             return None, None, None
         dim = int(m.group('dim'))

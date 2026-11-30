@@ -209,6 +209,8 @@ class Addition(Module):
         out = inputs.unfold(self.dim, self.chunk_size, self.chunk_size)
         out = out.sum(self.dim, keepdim=True)
         out = out.transpose(-1, self.dim).squeeze(-1)
+        if seq_len is not None and self.dim == 3:
+            seq_len = torch.clamp((seq_len * (float(out.shape[3]) / inputs.shape[3])).int(), min=1)
         return out, seq_len
 
     def get_shape(self, input: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
@@ -331,7 +333,7 @@ class Reshape(Module):
         input = input.permute(perm)
         o = input.reshape(input.shape[:dest] + (input.shape[dest] * input.shape[dest + 1],) + input.shape[dest + 2:])
         if seq_len is not None:
-            seq_len = (seq_len * (float(initial_len) / o.shape[3])).int()
+            seq_len = (seq_len * (float(o.shape[3]) / initial_len)).int()
         return o, seq_len
 
     def get_shape(self, input: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
@@ -384,7 +386,7 @@ class MaxPool(Module):
                 output_shape: Optional[tuple[int, int]] = None) -> tuple[torch.Tensor, Optional[torch.Tensor]]:
         o = self.layer(inputs)
         if seq_len is not None:
-            seq_len = torch.floor((seq_len - (self.kernel_size[1] - 1) - 1).float() / self.stride[1] + 1).int()
+            seq_len = torch.clamp(torch.floor((seq_len - (self.kernel_size[1] - 1) - 1).float() / self.stride[1] + 1), min=1).int()
         return o, seq_len
 
     def get_shape(self, input: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
@@ -520,7 +522,7 @@ class TransposedSummarizingRNN(Module):
             # HNWC -> WNHC
             inputs = inputs.transpose(0, 2)
         if self.legacy is not None:
-            ones = torch.ones(inputs.shape[:3] + (1,))
+            ones = torch.ones(inputs.shape[:3] + (1,), device=inputs.device, dtype=inputs.dtype)
             inputs = torch.cat([ones, inputs], dim=3)
         # HNWC -> (H*N)WC
         siz = inputs.size()
@@ -533,7 +535,7 @@ class TransposedSummarizingRNN(Module):
         # (H*N)WO
         o, _ = self.layer(inputs)
         if not self.transpose and seq_len is not None:
-            o, seq_len = pad_packed_sequence(o, batch_first=True)
+            o, seq_len = pad_packed_sequence(o, batch_first=True, total_length=siz[2])
         # resize to HNWO
         o = o.view(siz[0], siz[1], siz[2], self.output_size)
         if self.summarize:
@@ -716,7 +718,7 @@ class LinSoftmax(Module):
         inputs = inputs.transpose(1, 3)
         # augment with ones along the input (C) axis
         if self.augmentation:
-            inputs = torch.cat([torch.ones(inputs.shape[:3] + (1,)), inputs], dim=3)
+            inputs = torch.cat([torch.ones(inputs.shape[:3] + (1,), device=inputs.device, dtype=inputs.dtype), inputs], dim=3)
         o = self.lin(inputs)
         # and swap again
         return o.transpose(1, 3), seq_len
