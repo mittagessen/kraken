@@ -109,8 +109,8 @@ def compute_segmentation_map(im: 'Image.Image',
             raise KrakenInputException('Mask is not bitonal')
         mask = mask.convert('1')
         if mask.size != im.size:
-            logger.error('Mask size {mask.size} doesn\'t match image size {im.size}')
-            raise KrakenInputException('Mask size {mask.size} doesn\'t match image size {im.size}')
+            logger.error(f'Mask size {mask.size} doesn\'t match image size {im.size}')
+            raise KrakenInputException(f'Mask size {mask.size} doesn\'t match image size {im.size}')
         logger.info('Masking enabled in segmenter.')
         tensor_im[~transforms(mask).bool()] = 0
 
