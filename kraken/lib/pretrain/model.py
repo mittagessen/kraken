@@ -298,12 +298,10 @@ class RecognitionPretrainModel(KrakenTrainerModule):
                                                           self.wav2vec2mask.parameters(),
                                                           self.encoder.parameters()),
                                                     len_train_set=len(self.trainer.datamodule.train_set),
-                                                    loss_tracking_mode='min')
+                                                    loss_tracking_mode='min',
+                                                    world_size=self.trainer.world_size)
 
     def optimizer_step(self, epoch, batch_idx, optimizer, optimizer_closure):
-        # update params
-        optimizer.step(closure=optimizer_closure)
-
         # linear warmup between 0 and the initial learning rate `lrate` in `warmup`
         # steps.
         if self.hparams.config.warmup and self.trainer.global_step < self.hparams.config.warmup:
@@ -311,11 +309,15 @@ class RecognitionPretrainModel(KrakenTrainerModule):
             for pg in optimizer.param_groups:
                 pg["lr"] = lr_scale * self.hparams.config.lrate
 
+        # update params
+        optimizer.step(closure=optimizer_closure)
+
     def lr_scheduler_step(self, scheduler, metric):
         if not self.hparams.config.warmup or self.trainer.global_step >= self.hparams.config.warmup:
             # step OneCycleLR each batch if not in warmup phase
             if isinstance(scheduler, lr_scheduler.OneCycleLR):
-                scheduler.step()
+                if scheduler.last_epoch < scheduler.total_steps:
+                    scheduler.step()
             # step every other scheduler epoch-wise
             elif self.trainer.is_last_batch:
                 if metric is None:

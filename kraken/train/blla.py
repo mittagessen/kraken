@@ -16,6 +16,7 @@
 BLLA segmentation model trainer.
 """
 import re
+import copy
 import torch
 import logging
 import numpy as np
@@ -192,7 +193,10 @@ class BLLASegmentationDataModule(L.LightningDataModule):
             logger.info(f'No explicit validation data provided. Splitting off '
                         f'{val_len} (of {len(train_set)}) samples to validation '
                         'set.')
-            self.train_set, self.val_set = random_split(train_set, (train_len, val_len))
+            self.train_set, val_subset = random_split(train_set, (train_len, val_len))
+            val_ds = copy.copy(train_set)
+            val_ds.aug = None
+            self.val_set = Subset(val_ds, val_subset.indices)
         elif self.test_data:
             pass
         else:
@@ -226,7 +230,9 @@ class BLLASegmentationDataModule(L.LightningDataModule):
             if len(self.val_set) == 0:
                 raise ValueError('No valid validation data provided. Please add some.')
             self.train_set.dataset.transforms = transforms
+            self.train_set.dataset.pad = self.trainer.lightning_module.hparams.config.padding
             self.val_set.dataset.transforms = transforms
+            self.val_set.dataset.pad = self.trainer.lightning_module.hparams.config.padding
             # make sure class mapping is serializable dict
             self.hparams.data_config.line_class_mapping = dict(self.train_set.dataset.class_mapping['baselines'])
             self.hparams.data_config.region_class_mapping = dict(self.train_set.dataset.class_mapping['regions'])
@@ -689,12 +695,10 @@ class BLLASegmentationModel(KrakenTrainerModule):
         return configure_optimizer_and_lr_scheduler(self.hparams.config,
                                                     self.net.parameters(),
                                                     len_train_set=len(self.trainer.datamodule.train_set),
-                                                    loss_tracking_mode='max')
+                                                    loss_tracking_mode='max',
+                                                    world_size=self.trainer.world_size)
 
     def optimizer_step(self, epoch, batch_idx, optimizer, optimizer_closure):
-        # update params
-        optimizer.step(closure=optimizer_closure)
-
         # linear warmup between 0 and the initial learning rate `lrate` in `warmup`
         # steps.
         if self.hparams.config.warmup and self.trainer.global_step < self.hparams.config.warmup:
@@ -702,11 +706,15 @@ class BLLASegmentationModel(KrakenTrainerModule):
             for pg in optimizer.param_groups:
                 pg["lr"] = lr_scale * self.hparams.config.lrate
 
+        # update params
+        optimizer.step(closure=optimizer_closure)
+
     def lr_scheduler_step(self, scheduler, metric):
         if not self.hparams.config.warmup or self.trainer.global_step >= self.hparams.config.warmup:
             # step OneCycleLR each batch if not in warmup phase
             if isinstance(scheduler, lr_scheduler.OneCycleLR):
-                scheduler.step()
+                if scheduler.last_epoch < scheduler.total_steps:
+                    scheduler.step()
             # step every other scheduler epoch-wise
             elif self.trainer.is_last_batch:
                 if metric is None:

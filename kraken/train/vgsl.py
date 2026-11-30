@@ -46,7 +46,9 @@ from kraken.lib.dataset import (ArrowIPCRecognitionDataset, GroundTruthDataset,
 from kraken.lib.exceptions import KrakenEncodeException, KrakenInputException
 from kraken.lib.vgsl import TorchVGSLModel
 from kraken.train.base import KrakenTrainerModule
-from kraken.train.utils import worker_init_fn, validation_worker_init_fn, configure_optimizer_and_lr_scheduler, RecognitionTestMetrics
+from kraken.train.utils import (KrakenFreezeBackbone, RecognitionTestMetrics,
+                                configure_optimizer_and_lr_scheduler,
+                                validation_worker_init_fn, worker_init_fn)
 
 logger = logging.getLogger(__name__)
 
@@ -605,6 +607,8 @@ class VGSLRecognitionModel(KrakenTrainerModule):
                                            mode='max',
                                            patience=self.hparams.config.lag,
                                            stopping_threshold=1.0))
+        if self.hparams.config.freeze_backbone > 0 and not any(isinstance(cb, KrakenFreezeBackbone) for cb in self.trainer.callbacks):
+            callbacks.append(KrakenFreezeBackbone(self.hparams.config.freeze_backbone))
 
         return callbacks
 
@@ -618,12 +622,10 @@ class VGSLRecognitionModel(KrakenTrainerModule):
         return configure_optimizer_and_lr_scheduler(self.hparams.config,
                                                     self.net.parameters(),
                                                     len_train_set=len(self.trainer.datamodule.train_set),
-                                                    loss_tracking_mode='max')
+                                                    loss_tracking_mode='max',
+                                                    world_size=self.trainer.world_size)
 
     def optimizer_step(self, epoch, batch_idx, optimizer, optimizer_closure):
-        # update params
-        optimizer.step(closure=optimizer_closure)
-
         # linear warmup between 0 and the initial learning rate `lrate` in `warmup`
         # steps.
         if self.hparams.config.warmup and self.trainer.global_step < self.hparams.config.warmup:
@@ -631,11 +633,15 @@ class VGSLRecognitionModel(KrakenTrainerModule):
             for pg in optimizer.param_groups:
                 pg["lr"] = lr_scale * self.hparams.config.lrate
 
+        # update params
+        optimizer.step(closure=optimizer_closure)
+
     def lr_scheduler_step(self, scheduler, metric):
         if not self.hparams.config.warmup or self.trainer.global_step >= self.hparams.config.warmup:
             # step OneCycleLR each batch if not in warmup phase
             if isinstance(scheduler, lr_scheduler.OneCycleLR):
-                scheduler.step()
+                if scheduler.last_epoch < scheduler.total_steps:
+                    scheduler.step()
             # step every other scheduler epoch-wise
             elif self.trainer.is_last_batch:
                 if metric is None:

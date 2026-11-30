@@ -535,7 +535,8 @@ class PPOCRv6RecognitionModel(KrakenTrainerModule):
             return configure_optimizer_and_lr_scheduler(cfg,
                                                         params,
                                                         len_train_set=len(self.trainer.datamodule.train_set),
-                                                        loss_tracking_mode='max')
+                                                        loss_tracking_mode='max',
+                                                        world_size=self.trainer.world_size)
 
         if cfg.schedule not in ('cosine', 'constant'):
             raise ValueError(f'Learning rate schedule {cfg.schedule!r} is not supported with the '
@@ -550,17 +551,30 @@ class PPOCRv6RecognitionModel(KrakenTrainerModule):
         opt = MuonWithAuxAdam(groups, lr=cfg.lrate, weight_decay=cfg.weight_decay,
                               momentum=cfg.momentum)
 
-        if cfg.schedule != 'cosine':
-            return opt
-
-        total_steps = max(int(self.trainer.estimated_stepping_batches), 1)
         warmup = max(int(cfg.warmup), 0)
+        if cfg.schedule == 'constant':
+            if not warmup:
+                return opt
+            scheduler = lr_scheduler.LambdaLR(opt, lambda step: min(1.0, (step + 1) / float(warmup)))
+            return {'optimizer': opt,
+                    'lr_scheduler': {'scheduler': scheduler, 'interval': 'step'}}
+
+        est_steps = self.trainer.estimated_stepping_batches
+        if math.isfinite(est_steps):
+            total_steps = max(int(est_steps), 1)
+        else:
+            batch_size = max(1, cfg.batch_size)
+            accum = max(1, cfg.accumulate_grad_batches)
+            num_samples = math.ceil(len(self.trainer.datamodule.train_set) / max(1, self.trainer.world_size))
+            steps_per_epoch = max(1, math.ceil(math.ceil(num_samples / batch_size) / accum))
+            total_steps = max(1, max(1, cfg.epochs) * steps_per_epoch)
         min_ratio = cfg.cos_min_lr / cfg.lrate
+        peak_step = warmup - 1 if warmup > 0 else 0
 
         def lr_lambda(step):
             if warmup and step < warmup:
-                return step / float(max(1, warmup))
-            progress = (step - warmup) / float(max(1, total_steps - warmup))
+                return (step + 1) / float(warmup)
+            progress = (step - peak_step) / float(max(1, total_steps - 1 - peak_step))
             progress = min(1.0, max(0.0, progress))
             return min_ratio + (1 - min_ratio) * 0.5 * (1 + math.cos(math.pi * progress))
 
@@ -569,29 +583,26 @@ class PPOCRv6RecognitionModel(KrakenTrainerModule):
                 'lr_scheduler': {'scheduler': scheduler, 'interval': 'step'}}
 
     def optimizer_step(self, epoch, batch_idx, optimizer, optimizer_closure):
-        # update params
-        optimizer.step(closure=optimizer_closure)
-
-        if self._uses_muon:
-            # warmup is baked into the LambdaLR schedule
-            return
-
         # linear warmup between 0 and the initial learning rate `lrate` in `warmup`
-        # steps.
-        if self.hparams.config.warmup and self.trainer.global_step < self.hparams.config.warmup:
+        # steps (for AdamW+Muon, warmup is baked into the LambdaLR schedule).
+        if not self._uses_muon and self.hparams.config.warmup and self.trainer.global_step < self.hparams.config.warmup:
             lr_scale = min(1.0, float(self.trainer.global_step + 1) / self.hparams.config.warmup)
             for pg in optimizer.param_groups:
                 pg["lr"] = lr_scale * self.hparams.config.lrate
 
+        # update params
+        optimizer.step(closure=optimizer_closure)
+
     def lr_scheduler_step(self, scheduler, metric):
         if self._uses_muon:
-            # per-step warmup+cosine schedule
+            # per-step warmup/cosine schedule
             scheduler.step()
             return
         if not self.hparams.config.warmup or self.trainer.global_step >= self.hparams.config.warmup:
             # step OneCycleLR each batch if not in warmup phase
             if isinstance(scheduler, lr_scheduler.OneCycleLR):
-                scheduler.step()
+                if scheduler.last_epoch < scheduler.total_steps:
+                    scheduler.step()
             # step every other scheduler epoch-wise
             elif self.trainer.is_last_batch:
                 if metric is None:
