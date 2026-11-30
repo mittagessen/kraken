@@ -16,6 +16,7 @@
 VGSL text recognition network trainer.
 """
 import re
+import copy
 import torch
 import logging
 import lightning as L
@@ -123,21 +124,37 @@ class VGSLRecognitionDataModule(L.LightningDataModule):
         else:
             raise ValueError(f'format_type {data_config.format_type} not in [xml, page, alto, path, binary].')
 
+        if data_config.xml_split and data_config.format_type not in ['xml', 'page', 'alto']:
+            logger.warning('XML dataset splits are enabled but using non-XML dataset files. Will be ignored.')
+            data_config.xml_split = False
+
         if training_data and evaluation_data:
-            train_set = self._build_dataset(DatasetClass, training_data, augmentation=data_config.augment)
+            train_kw = {'split_filter': 'train'} if data_config.xml_split else {}
+            val_kw = {'split_filter': 'validation'} if data_config.xml_split else {}
+            train_set = self._build_dataset(DatasetClass, training_data, augmentation=data_config.augment, **train_kw)
             self.train_set = Subset(train_set, range(len(train_set)))
-            val_set = self._build_dataset(DatasetClass, evaluation_data)
+            val_set = self._build_dataset(DatasetClass, evaluation_data, **val_kw)
             self.val_set = Subset(val_set, range(len(val_set)))
+        elif training_data and data_config.xml_split:
+            train_set = self._build_dataset(DatasetClass, training_data, augmentation=data_config.augment, split_filter='train')
+            self.train_set = Subset(train_set, range(len(train_set)))
+            val_set = self._build_dataset(DatasetClass, training_data, split_filter='validation')
+            self.val_set = Subset(val_set, range(len(val_set)))
+            logger.info(f'Found {len(self.train_set)} (train) / {len(self.val_set)} (val) samples in XML splits.')
         elif training_data:
-            train_set = self._build_dataset(DatasetClass, training_data)
+            train_set = self._build_dataset(DatasetClass, training_data, augmentation=data_config.augment)
             train_len = int(len(train_set) * data_config.partition)
             val_len = len(train_set) - train_len
             logger.info(f'No explicit validation data provided. Splitting off '
                         f'{val_len} (of {len(train_set)}) samples to validation '
                         'set. (Will disable alphabet mismatch detection.)')
-            self.train_set, self.val_set = random_split(train_set, (train_len, val_len))
+            self.train_set, val_subset = random_split(train_set, (train_len, val_len))
+            val_ds = copy.copy(train_set)
+            val_ds.aug = None
+            self.val_set = Subset(val_ds, val_subset.indices)
         elif test_data:
-            test_set = self._build_dataset(DatasetClass, test_data)
+            test_kw = {'split_filter': 'test'} if data_config.xml_split else {}
+            test_set = self._build_dataset(DatasetClass, test_data, **test_kw)
             self.test_set = Subset(test_set, range(len(test_set)))
         else:
             raise ValueError('Invalid specification of training/evaluation/test data.')

@@ -49,6 +49,15 @@ class Config:
             Decides how kraken will compile the forward pass of the model. If
             not given compilation will be disabled. To enable with default
             parameters set an empty dictionary.
+        extra_options (dict[str, Any], defaults to {}):
+            Additional options for model-specific configuration classes. Task
+            models rebuild this configuration into the configuration class
+            declared by each wrapped model (`inference_config_cls`), applying
+            these values on top. Validation happens in the task models
+            (`validate_extra_options()`), which raise a ValueError for keys not
+            known to any wrapped model's configuration class; keys known to
+            only some models are applied to those models only. Models driven
+            directly, i.e. without a task model, ignore this field.
 
         > Error handling parameters
 
@@ -67,9 +76,16 @@ class Config:
         self.accelerator = kwargs.pop('accelerator', 'auto')
         self.device = kwargs.pop('device', 'auto')
         self.batch_size = kwargs.pop('batch_size', 1)
-        self.compile_config = kwargs.pop('compile', None)
+        self.compile_config = kwargs.pop('compile_config', None)
+        self.extra_options = kwargs.pop('extra_options', None) or {}
         self.raise_on_error = kwargs.pop('raise_on_error', False)
         self.num_threads = kwargs.pop('num_threads', 1)
+
+    def to_kwargs(self) -> dict:
+        """
+        Returns the keyword arguments reconstructing this configuration.
+        """
+        return dict(vars(self))
 
 
 class TrainingDataConfig:
@@ -168,7 +184,10 @@ class RecognitionTrainingDataConfig(TrainingDataConfig):
         > Text recognition parameters
 
         binary_dataset_split (bool, defaults to False):
-            Flag to retrieve fixed splits from binary datasets.
+            Deprecated and ignored.
+        xml_split (bool, defaults to False):
+            Use explicit train/validation/test line splits defined in XML
+            training, evaluation, or test files.
         format_type (Literal['alto', 'page', 'xml', 'path', 'binary'], defaults to 'xml'):
             Format of the training data.
         linetype (Optional[Literal['baselines', 'bbox']], defaults to None):
@@ -181,6 +200,10 @@ class RecognitionTrainingDataConfig(TrainingDataConfig):
     """
     def __init__(self, **kwargs):
         self.binary_dataset_split = kwargs.pop('binary_dataset_split', False)
+        if self.binary_dataset_split:
+            warnings.warn('The `binary_dataset_split` option is deprecated, ignored, and will be removed with kraken 8.',
+                          DeprecationWarning)
+        self.xml_split = kwargs.pop('xml_split', False)
         self.format_type = kwargs.pop('format_type', 'xml')
         self.linetype = kwargs.pop('linetype', None)
         self.codec = kwargs.pop('codec', None)

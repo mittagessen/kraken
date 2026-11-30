@@ -57,6 +57,16 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+def _pick_valid_index(total_len: int, failed_samples: set[int]) -> int:
+    if len(failed_samples) >= total_len:
+        raise ValueError(f'All {total_len} samples in dataset invalid.')
+    idx = int(np.random.randint(0, total_len))
+    if idx not in failed_samples:
+        return idx
+    valid = [i for i in range(total_len) if i not in failed_samples]
+    return valid[int(np.random.randint(0, len(valid)))]
+
+
 def _check_sample_fit(im, target, max_width: Optional[int], subsampling: Optional[int]):
     """
     Raises a ValueError if a transformed sample is wider than `max_width` or
@@ -122,7 +132,9 @@ class ArrowIPCRecognitionDataset(Dataset):
         self.aug = None
         self.max_width = max_width
         self.subsampling = subsampling
-        self._split_filter = split_filter
+        if split_filter is not None:
+            warnings.warn('The `split_filter` argument of `ArrowIPCRecognitionDataset` is deprecated, ignored, and will be removed with kraken 8.',
+                          DeprecationWarning)
         self._num_lines = 0
         self._indices = np.empty(0, dtype=np.int64)
         self._transformed_alphabet: Counter = Counter()
@@ -173,9 +185,6 @@ class ArrowIPCRecognitionDataset(Dataset):
                 raise ValueError(f'File {file} has incompatible type {metadata["type"]} for dataset with type {self.seg_type}.')
         else:
             raise ValueError(f'Unknown type {metadata["type"]} of dataset.')
-        if self._split_filter and metadata['counts'][self._split_filter] == 0:
-            logger.warning(f'No explicit split for "{self._split_filter}" in dataset {file} (with splits {metadata["counts"].items()}).')
-            return
         # centerline normalize raw bbox dataset (transforms may not be assigned yet)
         if self.seg_type == 'bbox' and metadata['image_type'] == 'raw' and self.transforms is not None:
             self.transforms.valid_norm = True
@@ -192,13 +201,11 @@ class ArrowIPCRecognitionDataset(Dataset):
         # itself since pa.Table.filter() copies all selected rows out of the
         # memory map.
         mask = np.ones(len(ds_table), dtype=bool)
-        if self._split_filter:
-            mask &= ds_table.column(self._split_filter).to_numpy(zero_copy_only=False)
         if self.skip_empty_lines:
             logger.debug('Getting indices of empty lines after text transformation.')
             self.skip_empty_lines = False
             candidates = np.flatnonzero(mask)
-            texts = pc.struct_field(ds_table.column('lines'), 'text').take(candidates)
+            texts = pc.struct_field(ds_table.column('lines'), 'text').cast(pa.large_string()).take(candidates)
             for index, text in zip(candidates, texts.to_pylist()):
                 try:
                     self._transformed_alphabet.update(self._apply_text_transform(text))
@@ -227,7 +234,9 @@ class ArrowIPCRecognitionDataset(Dataset):
             self.alphabet = self._transformed_alphabet.copy()
             return
         self.alphabet = Counter()
-        texts = pc.struct_field(self.arrow_table.column('lines'), 'text').take(self._indices)
+        # large_string as the concatenated text of big datasets overflows the
+        # 32 bit offsets of string arrays
+        texts = pc.struct_field(self.arrow_table.column('lines'), 'text').cast(pa.large_string()).take(self._indices)
         for text in texts.to_pylist():
             try:
                 text = self._apply_text_transform(text)
@@ -255,7 +264,7 @@ class ArrowIPCRecognitionDataset(Dataset):
         if codec:
             self.codec = codec
             logger.info(f'Trying to encode dataset with codec {codec}')
-            texts = pc.struct_field(self.arrow_table.column('lines'), 'text').take(self._indices)
+            texts = pc.struct_field(self.arrow_table.column('lines'), 'text').cast(pa.large_string()).take(self._indices)
             for text in texts.to_pylist():
                 try:
                     text = self._apply_text_transform(text)
@@ -273,41 +282,46 @@ class ArrowIPCRecognitionDataset(Dataset):
         """
         pass
 
-    def __getitem__(self, index: int) -> tuple[torch.Tensor, torch.Tensor]:
-        if len(self.failed_samples) == len(self):
-            raise ValueError(f'All {len(self)} samples in dataset invalid.')
-        try:
-            sample = self.arrow_table.column('lines')[int(self._indices[index])].as_py()
-            logger.debug(f'Loading sample {index}')
-            im = Image.open(io.BytesIO(sample['im']))
-            im = self.transforms(im)
-            if self.aug:
-                im = self.aug(image=im, index=index)
-            if im.shape[0] == 3:
-                im_mode = b'R'
-            elif im.shape[0] == 1:
-                im_mode = b'L'
-            else:
-                im_mode = b'R'
-            if is_bitonal(im):
-                im_mode = b'1'
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        if index < -len(self) or index >= len(self):
+            raise IndexError(f'Index {index} out of range for dataset of length {len(self)}')
+        if index < 0:
+            index += len(self)
+        while True:
+            if len(self.failed_samples) >= len(self):
+                raise ValueError(f'All {len(self)} samples in dataset invalid.')
+            if index in self.failed_samples:
+                index = _pick_valid_index(len(self), self.failed_samples)
+            try:
+                sample = self.arrow_table.column('lines')[int(self._indices[index])].as_py()
+                logger.debug(f'Loading sample {index}')
+                im = Image.open(io.BytesIO(sample['im']))
+                im = self.transforms(im)
+                if self.aug:
+                    im = self.aug(image=im, index=index)
+                if im.shape[0] == 3:
+                    im_mode = b'R'
+                elif im.shape[0] == 1:
+                    im_mode = b'L'
+                else:
+                    im_mode = b'R'
+                if is_bitonal(im):
+                    im_mode = b'1'
 
-            with self._im_mode.get_lock():
-                if im_mode > self._im_mode.value:
-                    logger.info(f'Upgrading "im_mode" from {self._im_mode.value} to {im_mode}')
-                    self._im_mode.value = im_mode
+                with self._im_mode.get_lock():
+                    if im_mode > self._im_mode.value:
+                        logger.info(f'Upgrading "im_mode" from {self._im_mode.value} to {im_mode}')
+                        self._im_mode.value = im_mode
 
-            text = self._apply_text_transform(sample['text'])
-            target = self.codec.encode(text) if self.codec is not None else text
-            _check_sample_fit(im, target, self.max_width, self.subsampling)
-        except Exception:
-            self.failed_samples.add(index)
-            idx = np.random.randint(0, len(self))
-            logger.debug(traceback.format_exc())
-            logger.info(f'Failed. Replacing with sample {idx}')
-            return self[idx]
-
-        return {'image': im, 'target': target}
+                text = self._apply_text_transform(sample['text'])
+                target = self.codec.encode(text) if self.codec is not None else text
+                _check_sample_fit(im, target, self.max_width, self.subsampling)
+                return {'image': im, 'target': target}
+            except Exception:
+                self.failed_samples.add(index)
+                logger.debug(traceback.format_exc())
+                index = _pick_valid_index(len(self), self.failed_samples)
+                logger.info(f'Failed. Replacing with sample {index}')
 
     def __len__(self) -> int:
         return self._num_lines
@@ -330,6 +344,7 @@ class PolygonGTDataset(Dataset):
                  reorder: Union[bool, Literal['L', 'R']] = True,
                  im_transforms: Callable[[Any], torch.Tensor] = v2.Identity(),
                  augmentation: bool = False,
+                 split_filter: Optional[Literal['train', 'validation', 'test']] = None,
                  legacy_polygons: bool = False,
                  max_width: Optional[int] = None,
                  subsampling: Optional[int] = None) -> None:
@@ -362,6 +377,7 @@ class PolygonGTDataset(Dataset):
         self.transforms = im_transforms
         self.aug = None
         self.skip_empty_lines = skip_empty_lines
+        self.split_filter = split_filter
         self.failed_samples = set()
         if legacy_polygons:
             warnings.warn('The `legacy_polygons` argument of `PolygonGTDataset` is deprecated, ignored, and will be removed with kraken 8.',
@@ -432,8 +448,10 @@ class PolygonGTDataset(Dataset):
         """
         if line.type != 'baselines':
             raise ValueError(f'Invalid line of type {line.type} (expected "baselines")')
+        if self.split_filter and line.split != self.split_filter:
+            return
 
-        text = line.text
+        text = line.text or ''
         for func in self.text_transforms:
             text = func(text)
         if not text and self.skip_empty_lines:
@@ -469,50 +487,56 @@ class PolygonGTDataset(Dataset):
         for im, gt in zip(self._images, self._gt):
             self.training_set.append((im, gt))
 
-    def __getitem__(self, index: int) -> tuple[torch.Tensor, torch.Tensor]:
-        if len(self.failed_samples) == len(self):
-            raise ValueError(f'All {len(self)} samples in dataset invalid.')
-        item = self.training_set[index]
-        try:
-            logger.debug(f'Attempting to load {item[0]}')
-            im = item[0][0]
-            if not isinstance(im, Image.Image):
-                im = open_image(im)
-            im, _ = next(extract_polygons(im,
-                                          Segmentation(type='baselines',
-                                                       imagename=item[0][0],
-                                                       text_direction='horizontal-lr',
-                                                       lines=[BaselineLine('id_0',
-                                                                           baseline=item[0][1],
-                                                                           boundary=item[0][2])],
-                                                       script_detection=True,
-                                                       regions={},
-                                                       line_orders=[])))
-            im = self.transforms(im)
-            if im.shape[0] == 3:
-                im_mode = b'R'
-            elif im.shape[0] == 1:
-                im_mode = b'L'
-            else:
-                im_mode = b'R'
-            if is_bitonal(im):
-                im_mode = b'1'
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        if index < -len(self) or index >= len(self):
+            raise IndexError(f'Index {index} out of range for dataset of length {len(self)}')
+        if index < 0:
+            index += len(self)
+        while True:
+            if len(self.failed_samples) >= len(self):
+                raise ValueError(f'All {len(self)} samples in dataset invalid.')
+            if index in self.failed_samples:
+                index = _pick_valid_index(len(self), self.failed_samples)
+            item = self.training_set[index]
+            try:
+                logger.debug(f'Attempting to load {item[0]}')
+                im = item[0][0]
+                if not isinstance(im, Image.Image):
+                    im = open_image(im)
+                im, _ = next(extract_polygons(im,
+                                              Segmentation(type='baselines',
+                                                           imagename=item[0][0],
+                                                           text_direction='horizontal-lr',
+                                                           lines=[BaselineLine('id_0',
+                                                                               baseline=item[0][1],
+                                                                               boundary=item[0][2])],
+                                                           script_detection=True,
+                                                           regions={},
+                                                           line_orders=[])))
+                im = self.transforms(im)
+                if im.shape[0] == 3:
+                    im_mode = b'R'
+                elif im.shape[0] == 1:
+                    im_mode = b'L'
+                else:
+                    im_mode = b'R'
+                if is_bitonal(im):
+                    im_mode = b'1'
 
-            with self._im_mode.get_lock():
-                if im_mode > self._im_mode.value:
-                    logger.info(f'Upgrading "im_mode" from {self._im_mode.value} to {im_mode}')
-                    self._im_mode.value = im_mode
-            if self.aug:
-                im = self.aug(image=im, index=index)
+                with self._im_mode.get_lock():
+                    if im_mode > self._im_mode.value:
+                        logger.info(f'Upgrading "im_mode" from {self._im_mode.value} to {im_mode}')
+                        self._im_mode.value = im_mode
+                if self.aug:
+                    im = self.aug(image=im, index=index)
 
-            _check_sample_fit(im, item[1], self.max_width, self.subsampling)
-            return {'image': im, 'target': item[1]}
-        except Exception:
-            self.failed_samples.add(index)
-            idx = np.random.randint(0, len(self.training_set))
-            logger.debug(traceback.format_exc())
-            logger.info(f'Failed. Replacing with sample {idx}')
-            return self[idx]
+                _check_sample_fit(im, item[1], self.max_width, self.subsampling)
+                return {'image': im, 'target': item[1]}
+            except Exception:
+                self.failed_samples.add(index)
+                logger.debug(traceback.format_exc())
+                index = _pick_valid_index(len(self), self.failed_samples)
+                logger.info(f'Failed. Replacing with sample {index}')
 
     def __len__(self) -> int:
         return len(self._images)
@@ -537,6 +561,7 @@ class GroundTruthDataset(Dataset):
                  reorder: Union[bool, str] = True,
                  im_transforms: Callable[[Any], torch.Tensor] = v2.Identity(),
                  augmentation: bool = False,
+                 split_filter: Optional[Literal['train', 'validation', 'test']] = None,
                  max_width: Optional[int] = None,
                  subsampling: Optional[int] = None) -> None:
         """
@@ -573,6 +598,7 @@ class GroundTruthDataset(Dataset):
         self.text_transforms = []  # type: list[Callable[[str], str]]
         self.transforms = im_transforms
         self.skip_empty_lines = skip_empty_lines
+        self.split_filter = split_filter
         self.aug = None
         self.failed_samples = set()
         self.max_width = max_width
@@ -641,8 +667,10 @@ class GroundTruthDataset(Dataset):
         """
         if line.type != 'bbox':
             raise ValueError(f'Invalid line of type {line.type} (expected "bbox")')
+        if self.split_filter and line.split != self.split_filter:
+            return
 
-        text = line.text
+        text = line.text or ''
         for func in self.text_transforms:
             text = func(text)
         if not text and self.skip_empty_lines:
@@ -676,39 +704,45 @@ class GroundTruthDataset(Dataset):
         for im, gt in zip(self._images, self._gt):
             self.training_set.append((im, gt))
 
-    def __getitem__(self, index: int) -> tuple[torch.Tensor, torch.Tensor]:
-        if len(self.failed_samples) == len(self):
-            raise ValueError(f'All {len(self)} samples in dataset invalid.')
-        item = self.training_set[index]
-        try:
-            logger.debug(f'Attempting to load {item[0]}')
-            im, bbox = item[0]
-            xmin, ymin, xmax, ymax = bbox
-            im = open_image(im)
-            im = im.crop((xmin, ymin, xmax, ymax))
-            im = self.transforms(im)
-            if im.shape[0] == 3:
-                im_mode = b'R'
-            elif im.shape[0] == 1:
-                im_mode = b'L'
-            else:
-                im_mode = b'R'
-            if is_bitonal(im):
-                im_mode = b'1'
-            with self._im_mode.get_lock():
-                if im_mode > self._im_mode.value:
-                    logger.info(f'Upgrading "im_mode" from {self._im_mode.value} to {im_mode}')
-                    self._im_mode.value = im_mode
-            if self.aug:
-                im = self.aug(image=im, index=index)
-            _check_sample_fit(im, item[1], self.max_width, self.subsampling)
-            return {'image': im, 'target': item[1]}
-        except Exception:
-            self.failed_samples.add(index)
-            idx = np.random.randint(0, len(self.training_set))
-            logger.debug(traceback.format_exc())
-            logger.info(f'Failed. Replacing with sample {idx}')
-            return self[idx]
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        if index < -len(self) or index >= len(self):
+            raise IndexError(f'Index {index} out of range for dataset of length {len(self)}')
+        if index < 0:
+            index += len(self)
+        while True:
+            if len(self.failed_samples) >= len(self):
+                raise ValueError(f'All {len(self)} samples in dataset invalid.')
+            if index in self.failed_samples:
+                index = _pick_valid_index(len(self), self.failed_samples)
+            item = self.training_set[index]
+            try:
+                logger.debug(f'Attempting to load {item[0]}')
+                im, bbox = item[0]
+                xmin, ymin, xmax, ymax = bbox
+                im = open_image(im)
+                im = im.crop((xmin, ymin, xmax, ymax))
+                im = self.transforms(im)
+                if im.shape[0] == 3:
+                    im_mode = b'R'
+                elif im.shape[0] == 1:
+                    im_mode = b'L'
+                else:
+                    im_mode = b'R'
+                if is_bitonal(im):
+                    im_mode = b'1'
+                with self._im_mode.get_lock():
+                    if im_mode > self._im_mode.value:
+                        logger.info(f'Upgrading "im_mode" from {self._im_mode.value} to {im_mode}')
+                        self._im_mode.value = im_mode
+                if self.aug:
+                    im = self.aug(image=im, index=index)
+                _check_sample_fit(im, item[1], self.max_width, self.subsampling)
+                return {'image': im, 'target': item[1]}
+            except Exception:
+                self.failed_samples.add(index)
+                logger.debug(traceback.format_exc())
+                index = _pick_valid_index(len(self), self.failed_samples)
+                logger.info(f'Failed. Replacing with sample {index}')
 
     def __len__(self) -> int:
         return len(self._images)
