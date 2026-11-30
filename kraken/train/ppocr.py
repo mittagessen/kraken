@@ -305,7 +305,10 @@ class PPOCRv6RecognitionModel(KrakenTrainerModule):
             self._val_codec = self.codec.add_labels(val_diff)
             val_set.encode(self._val_codec)
 
-            self.net.user_metadata['metrics'] = []
+            if not getattr(self.trainer, 'ckpt_path', None):
+                self.net.user_metadata['metrics'] = []
+            else:
+                self.net.user_metadata.setdefault('metrics', [])
 
             if not self.net.seg_type:
                 logger.info(f'Setting seg_type to {train_set.seg_type}.')
@@ -510,7 +513,7 @@ class PPOCRv6RecognitionModel(KrakenTrainerModule):
             self.nrtr_head = self._build_nrtr_head(self.net.num_classes)
 
     def _save_checkpoint_extras(self, checkpoint):
-        checkpoint['_one_channel_mode'] = self.trainer.datamodule.train_set.dataset.im_mode
+        checkpoint['_one_channel_mode'] = self.net.one_channel_mode
         checkpoint['_seg_type'] = self.trainer.datamodule.train_set.dataset.seg_type
 
     def configure_callbacks(self):

@@ -594,7 +594,10 @@ class BLLASegmentationModel(KrakenTrainerModule):
                 self.trainer.datamodule.hparams.data_config.line_class_mapping = dict(class_mapping['baselines'])
                 self.trainer.datamodule.hparams.data_config.region_class_mapping = dict(class_mapping['regions'])
 
-            self.net.user_metadata['metrics'] = []
+            if not getattr(self.trainer, 'ckpt_path', None):
+                self.net.user_metadata['metrics'] = []
+            else:
+                self.net.user_metadata.setdefault('metrics', [])
             # store canonical (one-to-one) class mapping in model metadata for inference
             self.net.user_metadata['class_mapping'] = self.trainer.datamodule.train_set.dataset.canonical_class_mapping
 
@@ -672,7 +675,8 @@ class BLLASegmentationModel(KrakenTrainerModule):
 
     def _save_checkpoint_extras(self, checkpoint):
         self.hparams.config.spec = self.net.spec
-        checkpoint['_one_channel_mode'] = self.trainer.datamodule.train_set.dataset.im_mode
+        im_mode = self.trainer.datamodule.train_set.dataset.im_mode
+        checkpoint['_one_channel_mode'] = ('1' if im_mode == '1' else 'L') if self.net.input[1] == 1 else self.net.one_channel_mode
         checkpoint['_canonical_class_mapping'] = self.net.user_metadata['class_mapping']
 
     def configure_callbacks(self):

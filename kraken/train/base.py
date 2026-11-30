@@ -73,8 +73,12 @@ class KrakenTrainerModule(L.LightningModule):
         metrics = {k: v.item() if hasattr(v, 'item') else v
                    for k, v in self.trainer.callback_metrics.items()
                    if k.startswith('val_')}
+        hist = self.net.user_metadata.setdefault('metrics', [])
         if metrics:
-            self.net.user_metadata.setdefault('metrics', []).append((self.current_epoch, metrics))
+            entry = (self.current_epoch, metrics)
+            if not hist or hist[-1] != entry:
+                hist.append(entry)
+        checkpoint['_metrics'] = list(hist)
 
     def on_load_checkpoint(self, checkpoint: dict) -> None:
         config = checkpoint.get('_module_config')
@@ -83,6 +87,8 @@ class KrakenTrainerModule(L.LightningModule):
         if not isinstance(config, self._config_class):
             raise ValueError(f'Checkpoint is not a {self._task} model.')
         self.net = self._build_net_from_checkpoint(checkpoint)
+        if '_metrics' in checkpoint and hasattr(self.net, 'user_metadata'):
+            self.net.user_metadata['metrics'] = list(checkpoint['_metrics'])
         self._post_load_checkpoint(checkpoint)
 
     def _build_net_from_checkpoint(self, checkpoint: dict) -> 'Module':

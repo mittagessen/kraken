@@ -569,7 +569,10 @@ class VGSLRecognitionModel(KrakenTrainerModule):
                 logger.warning(f'Neural network has been trained on mode {self.net.one_channel_mode} images, '
                                f'training set contains mode {train_set.im_mode} data. Consider binarizing your data.')
 
-            self.net.user_metadata['metrics'] = []
+            if not getattr(self.trainer, 'ckpt_path', None):
+                self.net.user_metadata['metrics'] = []
+            else:
+                self.net.user_metadata.setdefault('metrics', [])
             self.net.model_type = ['recognition']
 
             if not self.net.seg_type:
@@ -597,7 +600,8 @@ class VGSLRecognitionModel(KrakenTrainerModule):
 
     def _save_checkpoint_extras(self, checkpoint):
         self.hparams.config.spec = self.net.spec
-        checkpoint['_one_channel_mode'] = self.trainer.datamodule.train_set.dataset.im_mode
+        im_mode = self.trainer.datamodule.train_set.dataset.im_mode
+        checkpoint['_one_channel_mode'] = ('1' if im_mode == '1' else 'L') if self.net.input[1] == 1 else self.net.one_channel_mode
         checkpoint['_seg_type'] = self.trainer.datamodule.train_set.dataset.seg_type
 
     def configure_callbacks(self):

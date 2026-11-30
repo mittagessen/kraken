@@ -279,7 +279,8 @@ class RecognitionPretrainModel(KrakenTrainerModule):
             self._configure_net_components()
 
     def _save_checkpoint_extras(self, checkpoint):
-        checkpoint['_one_channel_mode'] = self.trainer.datamodule.train_set.dataset.im_mode
+        im_mode = self.trainer.datamodule.train_set.dataset.im_mode
+        checkpoint['_one_channel_mode'] = ('1' if im_mode == '1' else 'L') if self.net.input[1] == 1 else self.net.one_channel_mode
         checkpoint['_seg_type'] = self.trainer.datamodule.train_set.dataset.seg_type
 
     def _append_validation_metrics(self, checkpoint):
