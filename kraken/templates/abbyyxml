@@ -3,9 +3,9 @@
                         {% for segment in line.recognition %}
                         {% for char in segment.recognition %}
                         {% if loop.first %}
-                        <charParams l="{{ char.bbox[0] }}" r="{{ char.bbox[2] }}" t="{{ char.bbox[1] }}" b="{{ char.bbox[3] }}" wordStart="1" charConfidence="{{ [char.confidence]|rescale(0, 100)|int }}">{{ char.text }}</charParams>
+                        <charParams l="{{ char.bbox[0] }}" r="{{ char.bbox[2] }}" t="{{ char.bbox[1] }}" b="{{ char.bbox[3] }}" wordStart="1" charConfidence="{{ ([char.confidence]|rescale(0, 100))[0]|round|int }}">{{ char.text }}</charParams>
                         {% else %}
-                        <charParams l="{{ char.bbox[0] }}" r="{{ char.bbox[2] }}" t="{{ char.bbox[1] }}" b="{{ char.bbox[3] }}" wordStart="0" charConfidence="{{ [char.confidence]|rescale(0, 100)|int }}">{{ char.text }}</charParams>
+                        <charParams l="{{ char.bbox[0] }}" r="{{ char.bbox[2] }}" t="{{ char.bbox[1] }}" b="{{ char.bbox[3] }}" wordStart="0" charConfidence="{{ ([char.confidence]|rescale(0, 100))[0]|round|int }}">{{ char.text }}</charParams>
                         {% endif %}
                         {% endfor %}
                         {% endfor %}

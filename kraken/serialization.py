@@ -25,6 +25,7 @@ import importlib.metadata
 import logging
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
+from collections import defaultdict
 from collections.abc import Sequence, Iterable
 from jinja2 import Environment, FunctionLoader, PackageLoader
 
@@ -151,17 +152,22 @@ def serialize(results: 'Segmentation',
             reg_dict[reg.id] = reg
 
     regs_with_lines = set()
+    reg_visit_counts = defaultdict(int)
     prev_reg = None
     for idx, record in enumerate(results.lines):
         # line not in region
         if not record.regions or len(record.regions) == 0:
+            prev_reg = None
             cur_ent = page['entities']
         # line not in same region as previous line
         elif prev_reg != record.regions[0]:
             prev_reg = record.regions[0]
             reg = reg_dict[record.regions[0]]
             regs_with_lines.add(reg.id)
-            region = {'id': reg.id,
+            visit = reg_visit_counts[reg.id]
+            reg_visit_counts[reg.id] += 1
+            ent_id = reg.id if visit == 0 else f'{reg.id}_{visit}'
+            region = {'id': ent_id,
                       'bbox': max_bbox([reg.boundary]) if reg.boundary else [],
                       'boundary': [list(x) for x in reg.boundary] if reg.boundary else [],
                       'tags': reg.tags,

@@ -190,6 +190,10 @@ class XMLPage(object):
         else:
             self.has_tags = False
 
+        splits = sorted({ln.split for ln in self._lines.values() if ln.split})
+        self._split_set = splits
+        self.has_splits = bool(splits)
+
         self.filetype = filetype
 
     @property
@@ -242,10 +246,11 @@ class XMLPage(object):
         return sorted(region_lines, key=lambda ln: ro_order.index(ln.id))
 
     def get_lines_by_tag(self, key, value):
-        return {k: v for k, v in self._lines.items() if v.tags.get(key) == value}
+        return {k: v for k, v in self._lines.items()
+                if v.tags and any(t.get('type') == value for t in v.tags.get(key, []))}
 
     def get_lines_by_split(self, split: Literal['train', 'validation', 'test']):
-        return {k: v for k, v in self._lines.items() if v.tags.get('split') == split}
+        return {k: v for k, v in self._lines.items() if v.split == split}
 
     @property
     def tags(self):

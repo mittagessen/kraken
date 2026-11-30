@@ -6,8 +6,8 @@
 {%+ macro render_line(page, line) +%}
                     <TextLine ID="{{ line.id }}"{% if line.bbox %} HPOS="{{ line.bbox[0] }}" VPOS="{{ line.bbox[1] }}" WIDTH="{{ line.bbox[2] - line.bbox[0] }}" HEIGHT="{{ line.bbox[3] - line.bbox[1] }}"{% endif %}
                     {%- if line.baseline %} BASELINE="{{ line.baseline|sum(start=[])|join(' ') }}"{% endif %}
-                    {%- if line.tags %} TAGREFS="{% set types = [] %}{% for type, label in page.typology | sort %}{% if type in line.tags %}{% set outer_loop = loop %}{% for tag_val in line.tags[type] %}{% if tag_val["type"] == label -%}{% set _ = types.append('TYPE_' ~ outer_loop.index) %}{% endif %}{% endfor %}{% endif %}{% endfor %}{{ types | join(' ') }}"{% endif %}
-                    {%- if line.base_dir %} BASEDIRECTION="{{ {"L": "rtl", "R": "rtl"}[line.base_dir] }}"{% endif %}>
+                    {%- if line.tags %}{% set types = [] %}{% for type, label in page.typology | sort %}{% if type in line.tags %}{% set outer_loop = loop %}{% for tag_val in line.tags[type] %}{% if tag_val["type"] == label -%}{% set _ = types.append('TYPE_' ~ outer_loop.index) %}{% endif %}{% endfor %}{% endif %}{% endfor %}{% if types %} TAGREFS="{{ types | join(' ') }}"{% endif %}{% endif %}
+                    {%- if line.base_dir %} BASEDIRECTION="{{ {"L": "ltr", "R": "rtl"}[line.base_dir] }}"{% endif %}>
                         {% if line.boundary %}
                         <Shape>
                             <Polygon POINTS="{{ line.boundary|sum(start=[])|join(' ') }}"/>
@@ -92,11 +92,12 @@
            {% endfor %}
         </OrderedGroup>
         {% else %}
-        <UnorderedGroup>
+        <UnorderedGroup ID="ro_group">
         {% for ro in page.line_orders %}
-           <OrderedGroup ID="ro_{{ loop.index }}">
+           {% set ro_idx = loop.index %}
+           <OrderedGroup ID="ro_{{ ro_idx }}">
            {% for id in ro %}
-               <ElementRef ID="o_{{ loop.index }}" REF="{{ id }}"/>
+               <ElementRef ID="o_{{ ro_idx }}_{{ loop.index }}" REF="{{ id }}"/>
            {% endfor %}
            </OrderedGroup>
 	{% endfor %}
@@ -112,7 +113,7 @@
                 {% if loop.previtem and loop.previtem.type == 'line' %}
                 </TextBlock>
                 {% endif %}
-                <TextBlock ID="{{ entity.id }}" {% if entity.bbox %}HPOS="{{ entity.bbox[0] }}" VPOS="{{ entity.bbox[1] }}" WIDTH="{{ entity.bbox[2] - entity.bbox[0] }}" HEIGHT="{{ entity.bbox[3] - entity.bbox[1] }}"{% endif %}{%- if entity.tags %} TAGREFS="{% set types = [] %}{% for type, label in page.typology | sort %}{% if type in entity.tags %}{% set outer_loop = loop %}{% for tag_val in entity.tags[type] %}{% if tag_val["type"] == label -%}{% set _ = types.append('TYPE_' ~ outer_loop.index) %}{% endif %}{% endfor %}{% endif %}{% endfor %}{{ types | join(' ') }}"{% endif %}>
+                <TextBlock ID="{{ entity.id }}" {% if entity.bbox %}HPOS="{{ entity.bbox[0] }}" VPOS="{{ entity.bbox[1] }}" WIDTH="{{ entity.bbox[2] - entity.bbox[0] }}" HEIGHT="{{ entity.bbox[3] - entity.bbox[1] }}"{% endif %}{%- if entity.tags %}{% set types = [] %}{% for type, label in page.typology | sort %}{% if type in entity.tags %}{% set outer_loop = loop %}{% for tag_val in entity.tags[type] %}{% if tag_val["type"] == label -%}{% set _ = types.append('TYPE_' ~ outer_loop.index) %}{% endif %}{% endfor %}{% endif %}{% endfor %}{% if types %} TAGREFS="{{ types | join(' ') }}"{% endif %}{% endif %}>
                     {% if entity.bbox %}<Shape>
                         <Polygon POINTS="{{ entity.boundary|sum(start=[])|join(' ') }}"/>
                     </Shape>{% endif %}
