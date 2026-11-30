@@ -156,7 +156,7 @@ class CTCRecognitionInferenceMixin:
                                 pos,
                                 conf,
                                 segmentation.lines[lines[idx][2]],
-                                logits=pred if self._inf_config.return_logits else None,
+                                logits=self.outputs[idx, ..., :olen].clone() if self._inf_config.return_logits else None,
                                 image=lines[idx][1] if self._inf_config.return_line_image else None)
             if self._inf_config.bidi_reordering:
                 logger.debug('BiDi reordering record.')
@@ -220,9 +220,9 @@ class CTCRecognitionInferenceMixin:
             List of decoded sequences.
         """
         logits, olens = self.nn(line, lens)
-        probs = (logits / self._inf_config.temperature).softmax(1)
-        self.outputs = probs.detach().squeeze(2)
-        dec_seqs = [self.codec.decode(locs) for locs in self._inf_config.decoder(self.outputs, olens)]
+        self.outputs = logits.detach().squeeze(2)
+        probs = (self.outputs / self._inf_config.temperature).softmax(1)
+        dec_seqs = [self.codec.decode(locs) for locs in self._inf_config.decoder(probs, olens)]
         return dec_seqs, olens
 
     def _scale_val(self, val, min_val, max_val):
