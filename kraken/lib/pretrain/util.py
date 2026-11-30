@@ -81,10 +81,12 @@ def sample_negatives(y, num_samples, num_neg_samples: int):
     y = y.view(-1, C)  # BTC => (BxT)C
 
     with torch.no_grad():
-        tszs = (buffered_arange(num_samples).unsqueeze(-1).expand(-1, num_neg_samples).flatten())
-
-        neg_idxs = torch.randint(low=0, high=W - 1, size=(B, num_neg_samples * num_samples))
-        neg_idxs[neg_idxs >= tszs] += 1
+        if W <= 1:
+            neg_idxs = torch.zeros((B, num_neg_samples * num_samples), dtype=torch.long, device=y.device)
+        else:
+            tszs = torch.arange(num_samples, device=y.device).unsqueeze(-1).expand(-1, num_neg_samples).flatten()
+            neg_idxs = torch.randint(low=0, high=W - 1, size=(B, num_neg_samples * num_samples), device=y.device)
+            neg_idxs[neg_idxs >= tszs] += 1
 
     for i in range(1, B):
         neg_idxs[i] += i * W
@@ -94,49 +96,57 @@ def sample_negatives(y, num_samples, num_neg_samples: int):
     return negs
 
 
-def compute_mask_indices(shape: tuple[int, int], mask_prob: float, mask_length: int = 4, mask_min_space: int = 2) -> np.ndarray:
+def compute_mask_indices(shape: tuple[int, int],
+                         mask_prob: float,
+                         mask_length: int = 4,
+                         mask_min_space: int = 2,
+                         seq_len: Union[torch.Tensor, Sequence[int], None] = None) -> np.ndarray:
     """
     Computes random mask spans for a given shape
 
     Args:
-        shape: the the shape for which to compute masks.
+        shape: the shape for which to compute masks.
             should be of size 2 where first element is batch size and 2nd is timesteps
         mask_prob: probability for each token to be chosen as start of the span to be masked. this will be multiplied by
             number of timesteps divided by length of mask span to mask approximately this percentage of all elements.
             however due to overlaps, the actual number will be smaller.
+        seq_len: optional per-sample valid sequence lengths so padded tail
+            timesteps are never masked.
     """
 
     bsz, all_sz = shape
     mask = np.full((bsz, all_sz), False)
 
-    all_num_mask = int(mask_prob * all_sz / float(mask_length) + np.random.rand())
+    if seq_len is not None:
+        if isinstance(seq_len, torch.Tensor):
+            seq_lens = [max(1, min(int(s), all_sz)) for s in seq_len.tolist()]
+        else:
+            seq_lens = [max(1, min(int(s), all_sz)) for s in seq_len]
+    else:
+        seq_lens = [all_sz] * bsz
 
     mask_idcs = []
     for i in range(bsz):
-        # import ipdb; ipdb.set_trace()
-        sz = all_sz
-        num_mask = all_num_mask
-
-        lengths = np.full(num_mask, mask_length)
-
-        if sum(lengths) == 0:
-            lengths[0] = min(mask_length, sz - 1)
+        sz = seq_lens[i]
+        eff_mask_len = min(mask_length, sz)
+        num_mask = max(1, int(mask_prob * sz / float(eff_mask_len) + np.random.rand()))
+        lengths = np.full(num_mask, eff_mask_len)
 
         mask_idc = []
 
         def arrange(s, e, length, keep_length):
-            span_start = np.random.randint(s, e - length)
-            mask_idc.extend(span_start + i for i in range(length))
+            span_start = np.random.randint(s, e - length + 1)
+            mask_idc.extend(span_start + k for k in range(length))
 
             new_parts = []
             if span_start - s - mask_min_space >= keep_length:
                 new_parts.append((s, span_start - mask_min_space + 1))
-            if e - span_start - keep_length - mask_min_space > keep_length:
+            if e - span_start - length - mask_min_space >= keep_length:
                 new_parts.append((span_start + length + mask_min_space, e))
             return new_parts
 
         parts = [(0, sz)]
-        min_length = min(lengths)
+        min_length = int(min(lengths))
         for length in sorted(lengths, reverse=True):
             lens = np.fromiter(
                 (e - s if e - s >= length + mask_min_space else 0 for s, e in parts),
@@ -145,12 +155,18 @@ def compute_mask_indices(shape: tuple[int, int], mask_prob: float, mask_length: 
             l_sum = np.sum(lens)
             if l_sum == 0:
                 break
-            probs = lens / np.sum(lens)
+            probs = lens / l_sum
             c = np.random.choice(len(parts), p=probs)
             s, e = parts.pop(c)
-            parts.extend(arrange(s, e, length, min_length))
-        mask_idc = np.asarray(mask_idc)
+            parts.extend(arrange(s, e, int(length), min_length))
 
+        if len(mask_idc) == 0:
+            # Sequence shorter than mask_length + mask_min_space: mask a valid prefix/span within sz
+            fallback_len = min(sz, max(1, eff_mask_len))
+            span_start = np.random.randint(0, sz - fallback_len + 1)
+            mask_idc = list(range(span_start, span_start + fallback_len))
+
+        mask_idc = np.asarray(mask_idc, dtype=int)
         mask_idcs.append(np.unique(mask_idc[mask_idc < sz]))
 
     # make sure all masks are the same length in the batch by removing masks

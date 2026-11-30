@@ -187,15 +187,15 @@ class RecognitionPretrainModel(KrakenTrainerModule):
     def validation_step(self, batch, batch_idx):
         o = self._step(batch, batch_idx)
         if o is not None:
-            logits, targets, loss = o
+            _, _, loss = o
             self.val_ce.update(loss)
-            self.log('CE', loss, on_step=True, on_epoch=True)
 
     def on_validation_epoch_end(self):
         if not self.trainer.sanity_checking:
             ce = self.val_ce.compute()
-            logger.info(f'validation run: cross_enctropy: {ce}')
+            logger.info(f'validation run: cross_entropy: {ce}')
             self.log('val_ce', ce, on_step=False, on_epoch=True, prog_bar=True, logger=True)
+            self.log('val_metric', ce, on_step=False, on_epoch=True, prog_bar=False, logger=True)
         self.val_ce.reset()
 
     def training_step(self, batch, batch_idx):
@@ -326,7 +326,7 @@ class RecognitionPretrainModel(KrakenTrainerModule):
     def configure_callbacks(self):
         callbacks = []
         if self.hparams.config.quit == 'early':
-            callbacks.append(EarlyStopping(monitor='CE',
+            callbacks.append(EarlyStopping(monitor='val_ce',
                                            mode='min',
                                            patience=self.hparams.config.lag,
                                            stopping_threshold=0.0))
