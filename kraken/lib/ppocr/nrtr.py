@@ -60,7 +60,7 @@ class PositionalEncoding(nn.Module):
         self.register_buffer('pe', pe.unsqueeze(0))  # (1, max_len, dim)
 
     def forward(self, x):  # x: (B, T, dim)
-        x = x + self.pe[:, :x.shape[1]]
+        x = x + self.pe[:, :x.shape[1]].to(x.dtype)
         return self.dropout(x)
 
 
@@ -173,9 +173,9 @@ class NRTRHead(nn.Module):
                 nn.init.zeros_(m.bias)
 
     @staticmethod
-    def _causal_mask(sz, device):
+    def _causal_mask(sz, device, dtype=torch.float32):
         # additive mask: 0 on/below the diagonal, -inf above
-        return torch.triu(torch.full((sz, sz), float('-inf'), device=device), diagonal=1)
+        return torch.triu(torch.full((sz, sz), float('-inf'), device=device, dtype=dtype), diagonal=1)
 
     def forward(self, feat, tgt_in, memory_mask=None):
         """
@@ -188,7 +188,7 @@ class NRTRHead(nn.Module):
         """
         memory = self.input_proj(feat.flatten(2).transpose(1, 2))  # (B, W, d_model)
         tgt = self.positional_encoding(self.embedding(tgt_in))     # (B, T, d_model)
-        mask = self._causal_mask(tgt.shape[1], tgt.device)
+        mask = self._causal_mask(tgt.shape[1], tgt.device, tgt.dtype)
         for layer in self.decoder:
             tgt = layer(tgt, memory, self_mask=mask, memory_mask=memory_mask)
         return self.tgt_word_prj(tgt)
