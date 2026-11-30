@@ -207,7 +207,7 @@ class VGSLSegmentationInference:
                           regions=line_regs,
                           text_direction=self._inf_config.text_direction,
                           suppl_obj=suppl_obj,
-                          topline=bool(self.user_metadata.get('topline', False)),
+                          topline=self.user_metadata.get('topline', False),
                           raise_on_error=self._inf_config.raise_on_error,
                           device=self._fabric.device,
                           num_threads=self._inf_config.num_threads)
