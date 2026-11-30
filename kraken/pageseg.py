@@ -179,7 +179,7 @@ def compute_black_colseps(binary: np.ndarray, scale: float, maxcolseps: int) -> 
         (colseps, binary):
     """
     logger.debug('Extract vertical black column separators from lines')
-    seps = compute_separators_morph(binary, scale, maxcolseps)
+    seps = compute_separators_morph(binary, scale, maxcolseps=maxcolseps)
     colseps = np.maximum(compute_colseps_conv(binary, scale, maxcolseps=maxcolseps), seps)
     binary = np.minimum(binary, 1 - seps)
     return colseps, binary
@@ -372,6 +372,7 @@ def segment(im: PIL.Image.Image,
         logger.error(f'Invalid text direction \'{text_direction}\'')
         raise KrakenInputException(f'Invalid text direction {text_direction}')
 
+    orig_size = im.size
     logger.debug(f'Rotating input image by {angle} degrees')
     im = im.rotate(angle, expand=True)
 
@@ -403,12 +404,13 @@ def segment(im: PIL.Image.Image,
                 logger.error('Mask is not bitonal')
                 raise KrakenInputException('Mask is not bitonal')
             mask = mask.convert('1')
-            if mask.size != im.size:
-                logger.error(f'Mask size {mask.size} doesn\'t match image size {im.size}')
-                raise KrakenInputException(f'Mask size {mask.size} doesn\'t match image size {im.size}')
+            if mask.size != orig_size:
+                logger.error(f'Mask size {mask.size} doesn\'t match image size {orig_size}')
+                raise KrakenInputException(f'Mask size {mask.size} doesn\'t match image size {orig_size}')
             logger.info('Masking enabled in segmenter. Disabling column detection.')
             mask = mask.rotate(angle, expand=True)
-            colseps = pil2array(mask)
+            colseps = np.array(pil2array(mask) == 0, 'i')
+            binary = np.minimum(binary, 1 - colseps)
         elif black_colseps:
             colseps, binary = compute_black_colseps(binary, scale, maxcolseps)
         else:
