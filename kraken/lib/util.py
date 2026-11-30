@@ -66,7 +66,7 @@ def is_bitonal(im: Union[Image.Image, torch.Tensor]) -> bool:
         otherwise.
     """
     if isinstance(im, Image.Image):
-        return im.getcolors(2) is not None and len(im.getcolors(2)) == 2
+        return (colors := im.getcolors(2)) is not None and len(colors) == 2
     elif isinstance(im, torch.Tensor):
         return len(im.unique()) == 2
 
