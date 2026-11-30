@@ -412,7 +412,8 @@ class TestInputTransforms(unittest.TestCase):
 
     def test_xml_split_filter_recognition_datasets(self):
         """
-        Tests split_filter on PolygonGTDataset and GroundTruthDataset.
+        Tests split_filter on PolygonGTDataset and GroundTruthDataset,
+        including untagged and unknown-split lines falling back to train.
         """
         bl_page = Segmentation(type='baselines',
                                imagename='foo.png',
@@ -426,11 +427,19 @@ class TestInputTransforms(unittest.TestCase):
                                                    text='val_txt', split='validation'),
                                       BaselineLine(id='3', baseline=[(0, 50), (50, 50)],
                                                    boundary=[(0, 40), (50, 40), (50, 60), (0, 60)],
-                                                   text='unsplit', split=None)])
+                                                   text='unsplit', split=None),
+                                      BaselineLine(id='4', baseline=[(0, 70), (50, 70)],
+                                                   boundary=[(0, 60), (50, 60), (50, 80), (0, 80)],
+                                                   text='unknown_split', split='dev')])
         bl_train = PolygonGTDataset(split_filter='train')
-        bl_train.add(page=bl_page)
-        self.assertEqual(len(bl_train), 1)
-        self.assertEqual(bl_train._gt, ['train_txt'])
+        with self.assertLogs('kraken.lib.dataset.recognition', level='WARNING') as cm:
+            bl_train.add(page=bl_page)
+        self.assertTrue(any('Unknown split "dev"' in msg for msg in cm.output))
+        self.assertEqual(bl_train._gt, ['train_txt', 'unsplit', 'unknown_split'])
+
+        bl_val = PolygonGTDataset(split_filter='validation')
+        bl_val.add(page=bl_page)
+        self.assertEqual(bl_val._gt, ['val_txt'])
 
         box_page = Segmentation(type='bbox',
                                 imagename='foo.png',

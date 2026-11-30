@@ -57,6 +57,18 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+def _matches_split(line_split: Optional[str], split_filter: Optional[str]) -> bool:
+    if not split_filter:
+        return True
+    if line_split in ('validation', 'test'):
+        return split_filter == line_split
+    if line_split not in (None, 'train'):
+        if split_filter == 'train':
+            logger.warning(f'Unknown split "{line_split}" encountered; assigning line to "train" split.')
+        return split_filter == 'train'
+    return split_filter == 'train'
+
+
 def _pick_valid_index(total_len: int, failed_samples: set[int]) -> int:
     if len(failed_samples) >= total_len:
         raise ValueError(f'All {total_len} samples in dataset invalid.')
@@ -448,7 +460,7 @@ class PolygonGTDataset(Dataset):
         """
         if line.type != 'baselines':
             raise ValueError(f'Invalid line of type {line.type} (expected "baselines")')
-        if self.split_filter and line.split != self.split_filter:
+        if not _matches_split(line.split, self.split_filter):
             return
 
         text = line.text or ''
@@ -667,7 +679,7 @@ class GroundTruthDataset(Dataset):
         """
         if line.type != 'bbox':
             raise ValueError(f'Invalid line of type {line.type} (expected "bbox")')
-        if self.split_filter and line.split != self.split_filter:
+        if not _matches_split(line.split, self.split_filter):
             return
 
         text = line.text or ''

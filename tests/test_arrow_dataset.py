@@ -1,15 +1,18 @@
 # -*- coding: utf-8 -*-
 
+import copy
 import json
+import warnings
 import unittest
 import tempfile
 import pyarrow as pa
 
 from pathlib import Path
-from pytest import fixture
+from pytest import fixture, raises
 
 from kraken.lib import xml
 from kraken.lib.arrow_dataset import build_binary_dataset
+from kraken.lib.dataset import ArrowIPCRecognitionDataset
 
 thisfile = Path(__file__).resolve().parent
 resources = thisfile / 'resources'
@@ -140,3 +143,35 @@ class TestKrakenArrowCompilation(unittest.TestCase):
                             if r.levelname == 'WARNING'
                             and f'Invalid input file {bad_box_lines[0]}' in r.message]
         assert len(invalid_warnings) == 1
+
+    def test_build_xml_split_shards(self):
+        """
+        Tests compiling XML/Segmentation splits into separate Arrow shard
+        files, routing untagged and unknown-split lines (with a warning) into
+        the train shard and omitting empty split shards.
+        """
+        seg = copy.deepcopy(self.seg)
+        # 4 non-empty lines in 170025120000003,0074-lite.xml: assign splits
+        non_empty = [ln for ln in seg.lines if ln.text]
+        self.assertEqual(len(non_empty), 4)
+        non_empty[0].split = 'train'
+        non_empty[1].split = None
+        non_empty[2].split = 'dev'
+        non_empty[3].split = 'validation'
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir) / 'ds.arrow'
+            written = build_binary_dataset(files=[seg],
+                                           output_file=base,
+                                           format_type=None,
+                                           xml_split=True)
+            train_shard = Path(tmpdir) / 'ds_train.arrow'
+            val_shard = Path(tmpdir) / 'ds_validation.arrow'
+            test_shard = Path(tmpdir) / 'ds_test.arrow'
+            self.assertEqual(written, [train_shard, val_shard])
+            self.assertFalse(test_shard.exists())
+            _validate_ds(self, train_shard, 3, 0, 'kraken_recognition_baseline')
+            _validate_ds(self, val_shard, 1, 0, 'kraken_recognition_baseline')
+            unknown_warnings = [r for r in self.caplog.records
+                                if r.levelname == 'WARNING' and 'Unknown split "dev"' in r.message]
+            self.assertEqual(len(unknown_warnings), 1)
