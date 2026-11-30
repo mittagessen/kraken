@@ -102,6 +102,14 @@ def load_safetensors(path: Union[str, PathLike], tasks: Optional[Sequence[_T_tas
                     if not isinstance(model_name, str):
                         raise ValueError(f'Missing or invalid `_model` for model `{prefix}` in {path}.')
 
+                    raw_min_ver = model_data.get('_kraken_min_version')
+                    if raw_min_ver is not None:
+                        min_ver = Version(raw_min_ver)
+                        if min_ver > inst_ver:
+                            logger.warning(f'Model {prefix} in model file {path} requires minimum kraken version {min_ver} (installed {inst_ver})')
+                            skipped_prefixes.append(prefix)
+                            continue
+
                     model_args = dict(model_data)
                     model_args.pop('_tasks', None)
                     model_args.pop('_kraken_min_version', None)

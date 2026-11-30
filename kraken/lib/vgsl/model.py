@@ -159,9 +159,7 @@ class TorchVGSLModel(nn.Module,
         if (vgsl := kwargs.pop('vgsl', None)) is None:
             raise ValueError('vgsl specification argument is missing in args.')
         self.spec = vgsl
-
-        if (codec := kwargs.get('codec', None)) is not None:
-            self.add_codec(PytorchCodec(codec))
+        codec = kwargs.pop('codec', None)
 
         self.named_spec: list[str] = []
         self.ops = [self.build_addition, self.build_identity, self.build_rnn,
@@ -178,6 +176,9 @@ class TorchVGSLModel(nn.Module,
                                               'model_type': []}
 
         self.user_metadata.update(**kwargs)
+
+        if codec is not None:
+            self.add_codec(PytorchCodec(codec))
 
         self._aux_layers = nn.ModuleDict()
 
@@ -375,11 +376,11 @@ class TorchVGSLModel(nn.Module,
 
     @property
     def hyper_params(self, **kwargs):
-        return self.user_metadata['hyper_params']
+        return self.user_metadata.setdefault('hyper_params', {})
 
     @hyper_params.setter
     def hyper_params(self, val: dict[str, Any]):
-        self.user_metadata['hyper_params'].update(val)
+        self.user_metadata.setdefault('hyper_params', {}).update(val)
 
     @property
     def aux_layers(self, **kwargs):
@@ -483,7 +484,7 @@ class TorchVGSLModel(nn.Module,
         Adds a PytorchCodec to the model.
         """
         self.codec = codec
-        self.user_metadata['codec'] = json.dumps(self.codec.c2l)
+        self.user_metadata['codec'] = self.codec.c2l
 
     def forward(self, x: torch.Tensor, seq_lens: Optional[torch.Tensor] = None):
         return self.nn(x, seq_lens)

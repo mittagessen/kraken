@@ -64,6 +64,13 @@ class TestCreateModel(unittest.TestCase):
                              vgsl='[1,48,0,1 Cr3,3,32 Mp2,2 Cr3,3,64 Mp2,2 S1(1x0)1,3 Lbx200 Do O1c10]')
         self.assertIsInstance(model, TorchVGSLModel)
 
+        model_from_cls = create_model(TorchVGSLModel,
+                                      vgsl='[1,48,0,1 Cr3,3,32 Mp2,2 Cr3,3,64 Mp2,2 S1(1x0)1,3 Lbx200 Do O1c10]')
+        self.assertIsInstance(model_from_cls, TorchVGSLModel)
+
+        with raises(ValueError, match='BaseModel'):
+            create_model(dict)
+
 
 class TestLoadModels(unittest.TestCase):
     """
@@ -267,6 +274,23 @@ class TestVersionCompatibility(unittest.TestCase):
             models = load_models(path)
             has_nonzero = any(p.abs().sum() > 0 for p in models[0].parameters())
             self.assertTrue(has_nonzero)
+
+    def test_metadata_min_version_checked_before_instantiation(self):
+        """
+        A model whose serialized `_kraken_min_version` exceeds the installed
+        kraken version is skipped before `create_model` is attempted (e.g. an
+        unknown future `_model` class).
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / 'future.safetensors'
+            save_file({'p.w': torch.zeros(1)}, path,
+                      metadata={'kraken_meta': json.dumps({'p': {'_model': 'FutureKraken99Model',
+                                                                 '_tasks': ['recognition'],
+                                                                 '_kraken_min_version': '99.0.0'}})})
+            with self.assertLogs('kraken.models.loaders', level='WARNING') as cm:
+                models = load_safetensors(path)
+            self.assertEqual(models, [])
+            self.assertTrue(any('99.0.0' in msg for msg in cm.output))
 
 
 class TestWriteModels(unittest.TestCase):
