@@ -429,17 +429,17 @@ class BLLASegmentationModel(KrakenTrainerModule):
 
             logger.info(f'validation run: accuracy {pixel_accuracy} mean_acc {mean_accuracy} mean_iu {mean_iu} freq_iu {freq_iu}')
 
-            self.log('val_accuracy', pixel_accuracy, on_step=False, on_epoch=True, prog_bar=True, logger=True)
-            self.log('val_mean_acc', mean_accuracy, on_step=False, on_epoch=True, prog_bar=True, logger=True)
-            self.log('val_mean_iu', mean_iu, on_step=False, on_epoch=True, prog_bar=True, logger=True)
-            self.log('val_freq_iu', freq_iu, on_step=False, on_epoch=True, prog_bar=True, logger=True)
-            self.log('val_metric', mean_iu, on_step=False, on_epoch=True, prog_bar=False, logger=True)
+            self.log('val_accuracy', pixel_accuracy, on_step=False, on_epoch=True, prog_bar=True, logger=True, sync_dist=True)
+            self.log('val_mean_acc', mean_accuracy, on_step=False, on_epoch=True, prog_bar=True, logger=True, sync_dist=True)
+            self.log('val_mean_iu', mean_iu, on_step=False, on_epoch=True, prog_bar=True, logger=True, sync_dist=True)
+            self.log('val_freq_iu', freq_iu, on_step=False, on_epoch=True, prog_bar=True, logger=True, sync_dist=True)
+            self.log('val_metric', mean_iu, on_step=False, on_epoch=True, prog_bar=False, logger=True, sync_dist=True)
 
             if self.val_bl_metrics:
                 bl_agg = aggregate_detection_metrics(self.val_bl_metrics)
-                self.log('val_bl_precision', bl_agg['precision'], on_step=False, on_epoch=True, prog_bar=False, logger=True)
-                self.log('val_bl_recall', bl_agg['recall'], on_step=False, on_epoch=True, prog_bar=False, logger=True)
-                self.log('val_bl_f1', bl_agg['f1'], on_step=False, on_epoch=True, prog_bar=True, logger=True)
+                self.log('val_bl_precision', bl_agg['precision'], on_step=False, on_epoch=True, prog_bar=False, logger=True, sync_dist=True)
+                self.log('val_bl_recall', bl_agg['recall'], on_step=False, on_epoch=True, prog_bar=False, logger=True, sync_dist=True)
+                self.log('val_bl_f1', bl_agg['f1'], on_step=False, on_epoch=True, prog_bar=True, logger=True, sync_dist=True)
                 logger.info(f'validation bl detection: P {bl_agg["precision"]:.4f} R {bl_agg["recall"]:.4f} F1 {bl_agg["f1"]:.4f}')
 
         # reset metrics even if sanity checking

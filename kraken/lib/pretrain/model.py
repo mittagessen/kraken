@@ -194,8 +194,8 @@ class RecognitionPretrainModel(KrakenTrainerModule):
         if not self.trainer.sanity_checking:
             ce = self.val_ce.compute()
             logger.info(f'validation run: cross_entropy: {ce}')
-            self.log('val_ce', ce, on_step=False, on_epoch=True, prog_bar=True, logger=True)
-            self.log('val_metric', ce, on_step=False, on_epoch=True, prog_bar=False, logger=True)
+            self.log('val_ce', ce, on_step=False, on_epoch=True, prog_bar=True, logger=True, sync_dist=True)
+            self.log('val_metric', ce, on_step=False, on_epoch=True, prog_bar=False, logger=True, sync_dist=True)
         self.val_ce.reset()
 
     def training_step(self, batch, batch_idx):

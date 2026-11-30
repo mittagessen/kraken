@@ -237,7 +237,7 @@ def pretrain(ctx, **kwargs):
                                        filename='checkpoint_abort')]
     checkpoint_callback = ModelCheckpoint(dirpath=Path(m_config.checkpoint_path),
                                           save_top_k=10,
-                                          monitor='CE',
+                                          monitor='val_metric',
                                           mode='min',
                                           auto_insert_metric_name=False,
                                           filename='checkpoint_{epoch:02d}-{val_metric:.4f}')
@@ -260,7 +260,6 @@ def pretrain(ctx, **kwargs):
                             callbacks=cbs,
                             gradient_clip_val=m_config.gradient_clip_val,
                             num_sanity_val_steps=0,
-                            use_distributed_sampler=False,
                             pl_logger=params.get('pl_logger'),
                             log_dir=params.get('log_dir'),
                             wandb_project=ctx.meta['wandb_project'],

@@ -408,9 +408,9 @@ class VGSLRecognitionModel(KrakenTrainerModule):
             word_accuracy = 1.0 - self.val_wer.compute()
 
             logger.info(f'validation run: total chars {self.val_cer.total} errors {self.val_cer.errors} accuracy {accuracy}')
-            self.log('val_accuracy', accuracy, on_step=False, on_epoch=True, prog_bar=True, logger=True)
-            self.log('val_word_accuracy', word_accuracy, on_step=False, on_epoch=True, prog_bar=True, logger=True)
-            self.log('val_metric', accuracy, on_step=False, on_epoch=True, prog_bar=False, logger=True)
+            self.log('val_accuracy', accuracy, on_step=False, on_epoch=True, prog_bar=True, logger=True, sync_dist=True)
+            self.log('val_word_accuracy', word_accuracy, on_step=False, on_epoch=True, prog_bar=True, logger=True, sync_dist=True)
+            self.log('val_metric', accuracy, on_step=False, on_epoch=True, prog_bar=False, logger=True, sync_dist=True)
         # reset metrics even if not sanity checking
         self.val_cer.reset()
         self.val_wer.reset()
