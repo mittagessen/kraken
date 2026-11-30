@@ -73,10 +73,9 @@ def compute_segmentation_map(im: 'Image.Image',
 
     Returns:
         A dictionary containing the heatmaps ('heatmap', torch.Tensor), class
-        map ('cls_map', dict[str, dict[str, int]]), the bounding regions for
-        polygonization purposes ('bounding_regions', List[str]), the scale
-        between the input image and the network output ('scale', float), and
-        the scaled input image to the network ('scal_im', PIL.Image.Image).
+        map ('cls_map', dict[str, dict[str, int]]), the scale between the input
+        image and the network output ('scale', float), and the scaled input
+        image to the network ('scal_im', PIL.Image.Image).
 
     Raises:
         KrakenInputException: When given an invalid mask.
@@ -133,10 +132,8 @@ def compute_segmentation_map(im: 'Image.Image',
     o = o.squeeze().cpu().float().numpy()
     scale = np.divide(im.size, o.shape[:0:-1])
 
-    bounding_regions = model.user_metadata['bounding_regions'] if 'bounding_regions' in model.user_metadata else None
     return {'heatmap': o,
             'cls_map': model.user_metadata['class_mapping'],
-            'bounding_regions': bounding_regions,
             'scale': scale,
             'scal_im': scal_im}
 
@@ -217,6 +214,9 @@ def vec_lines(heatmap: torch.Tensor,
             ]
     """
 
+    if not cls_map['baselines']:
+        return []
+
     st_sep = cls_map['aux']['_start_separator']
     end_sep = cls_map['aux']['_end_separator']
 
@@ -233,17 +233,18 @@ def vec_lines(heatmap: torch.Tensor,
     im_feats = gaussian_filter(sobel(scal_im), 0.5)
 
     lines = []
-    reg_pols = [geom.Polygon(x) for x in regions]
+    reg_pols = [geom.Polygon(x) for x in regions] if regions is not None else []
+    base_suppl = list(suppl_obj) if suppl_obj is not None else []
     for bl_idx in range(len(baselines)):
         bl = baselines[bl_idx]
         bl_ls = geom.LineString(bl[1])
-        suppl_obj = [x[1] for x in baselines[:bl_idx] + baselines[bl_idx + 1:]]
+        line_suppl_obj = base_suppl + [x[1] for x in baselines[:bl_idx] + baselines[bl_idx + 1:]]
         for reg_idx, reg_pol in enumerate(reg_pols):
-            if is_in_region(bl_ls, reg_pol):
-                suppl_obj.append(regions[reg_idx])
+            if reg_pol.contains(bl_ls):
+                line_suppl_obj.append(regions[reg_idx])
         pol = calculate_polygonal_environment(baselines=[bl[1]],
                                               im_feats=im_feats,
-                                              suppl_obj=suppl_obj,
+                                              suppl_obj=line_suppl_obj,
                                               topline=topline,
                                               raise_on_error=raise_on_error)
         if pol[0] is not None:
@@ -348,21 +349,13 @@ def segment(im: PIL.Image.Image,
                 regions[reg_key] = []
             regions[reg_key].extend(reg_val)
 
-        # flatten regions for line ordering/fetch bounding regions
-        line_regs = []
-        suppl_obj = []
-        for cls, regs in _regions.items():
-            line_regs.extend(regs)
-            if rets['bounding_regions'] is not None and cls in rets['bounding_regions']:
-                suppl_obj.extend(regs)
-        # convert back to net scale
-        suppl_obj = scale_regions([x.boundary for x in suppl_obj], 1 / rets['scale'])
-        line_regs = scale_regions([x.boundary for x in line_regs], 1 / rets['scale'])
+        # flatten regions and convert back to net scale
+        line_regs = [reg.boundary for regs in _regions.values() for reg in regs]
+        line_regs = scale_regions(line_regs, 1 / rets['scale'])
 
         _lines = vec_lines(**rets,
                            regions=line_regs,
                            text_direction=text_direction,
-                           suppl_obj=suppl_obj,
                            topline=net.user_metadata['topline'] if 'topline' in net.user_metadata else False,
                            raise_on_error=raise_on_error,
                            device=device)
