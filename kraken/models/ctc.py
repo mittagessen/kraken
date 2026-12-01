@@ -148,8 +148,8 @@ class CTCRecognitionInferenceMixin:
                     pos.append([[xmin, ymin], [xmin, ymax], [xmax, ymax], [xmax, ymin]])
                 else:
                     xmin, y, xmax, _ = segmentation.lines[lines[idx][2]].bbox
-                    ymin = y + self._scale_val(start, 0, lines[idx][1].height)
-                    ymax = y + self._scale_val(end, 0, lines[idx][1].height)
+                    ymin = y + self._scale_val(start, 0, lines[idx][1].width)
+                    ymax = y + self._scale_val(end, 0, lines[idx][1].width)
                     pos.append([[xmin, ymin], [xmax, ymin], [xmax, ymax], [xmin, ymax]])
                 conf.append(c)
             rec = BBoxOCRRecord(pred_str,
