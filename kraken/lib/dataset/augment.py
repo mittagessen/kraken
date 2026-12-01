@@ -140,8 +140,8 @@ class DefaultAugmenter:
     def _ruling(self, im: torch.Tensor) -> torch.Tensor:
         c, h, w = im.shape
         out = im
-        yy = torch.arange(h, dtype=im.dtype).unsqueeze(1)
-        xs = torch.arange(w, dtype=im.dtype)
+        yy = torch.arange(h, dtype=im.dtype, device=im.device).unsqueeze(1)
+        xs = torch.arange(w, dtype=im.dtype, device=im.device)
         for _ in range(int(torch.randint(1, 3, (1,)))):
             centers = _u(0, h - 1) + xs * (_u(-2.0, 2.0) / max(w - 1, 1))
             dist = (yy - centers.unsqueeze(0)).abs()
@@ -191,7 +191,7 @@ class DefaultAugmenter:
     def _shading(self, im: torch.Tensor) -> torch.Tensor:
         # low-frequency multiplicative illumination field on the paper
         c, h, w = im.shape
-        field = 1 - torch.rand(1, 1, 2, max(2, w // 192 + 2)) * _u(0.1, 0.35)
+        field = 1 - torch.rand(1, 1, 2, max(2, w // 192 + 2), dtype=im.dtype, device=im.device) * _u(0.1, 0.35)
         field = F.interpolate(field, size=(h, w), mode='bilinear',
                               align_corners=True).squeeze(0)
         return 1 - (1 - im).clamp(0.0, 1.0) * field
