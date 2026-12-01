@@ -81,7 +81,7 @@ def forced_align(doc: Segmentation, model: 'TorchSeqRecognizer', base_dir: Optio
             pos.append((predictor._scale_val(seg.start, 0, predictor.box.size[0]),
                         predictor._scale_val(seg.end, 0, predictor.box.size[0])))
             conf.append(seg.score)
-        records.append(BaselineOCRRecord(pred, pos, conf, line, display_order=True))
+        records.append(BaselineOCRRecord(''.join(pred), pos, conf, line, display_order=True))
     return replace(doc, lines=records)
 
 
