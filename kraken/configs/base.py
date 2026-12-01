@@ -168,10 +168,17 @@ class SegmentationTrainingDataConfig(TrainingDataConfig):
         assigns a unique label to each line/region class in the training data.
     """
     def __init__(self, **kwargs):
-        counter = _Counter(2)
         self.format_type = kwargs.pop('format_type', 'xml')
-        self.line_class_mapping = kwargs.pop('line_class_mapping', defaultdict(counter))
-        self.region_class_mapping = kwargs.pop('region_class_mapping', defaultdict(counter))
+        line_map = kwargs.pop('line_class_mapping', None)
+        reg_map = kwargs.pop('region_class_mapping', None)
+        existing = [1]
+        if line_map is not None:
+            existing.extend(line_map.values())
+        if reg_map is not None:
+            existing.extend(reg_map.values())
+        counter = _Counter(max(existing) + 1)
+        self.line_class_mapping = line_map if line_map is not None else defaultdict(counter)
+        self.region_class_mapping = reg_map if reg_map is not None else defaultdict(counter)
         self.topline = kwargs.pop('topline', False)
         super().__init__(**kwargs)
 
@@ -368,9 +375,10 @@ class TrainingConfig(Config):
         > Early stopping parameters
 
         quit (str, `early` or `fixed`, defaults to `fixed`):
+            Training stopping condition.
         min_epochs (int, defaults to 0):
-             Minimum number of epochs to train without considering validation
-             scores.
+            Minimum number of epochs to train without considering validation
+            scores.
         lag (int, defaults to 10):
             Number of epochs to wait for improvement in validation scores
             before aborting.
