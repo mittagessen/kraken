@@ -123,6 +123,7 @@ Analyzes the layout of the page to extract text lines.
 * ``-i, --model``: Specify a custom segmentation model. If omitted, the internal stock model is used.
 * ``-d, --text-direction``: Hints for the reading order heuristics. Options: ``horizontal-lr``, ``horizontal-rl``, ``vertical-lr``, ``vertical-rl``.
 * ``-x, --boxes``: Uses the legacy bounding box segmenter. **requires binary input.**
+* ``-O, --option <key=value>``: Sets a model-specific option (see `Model-Specific Options`_). May be repeated.
 
 Examples
 ^^^^^^^^
@@ -152,6 +153,7 @@ Transcribes text from the segmented lines.
 * ``--linetype <type>``: Forces XML input to be parsed as ``baselines`` or ``bbox`` lines. By default the type the recognition model has been trained on is used.
 * ``-B, --batch-size <int>``: Number of lines processed per recognition forward pass.
 * ``--num-line-workers <int>``: Number of CPU workers for parallel line extraction/pre-processing.
+* ``-O, --option <key=value>``: Sets a model-specific option (see `Model-Specific Options`_). May be repeated.
 
 .. note::
    The older tag-based multi-model recognition workflow is deprecated and
@@ -175,6 +177,41 @@ Examples
    # Batched + parallelized recognition (GPU)
    $ kraken -i page.tif page.txt --device cuda:0 --precision bf16-mixed \
      segment -bl ocr -m model.safetensors -B 64 --num-line-workers 8
+
+.. _model_specific_options:
+
+Model-Specific Options
+----------------------
+
+Models provided by plugin packages frequently support options beyond the common
+configuration exposed as dedicated command line flags, for example language
+conditioning in the party recognizer. These options can be set with the ``-O
+key=value`` option on both ``segment`` and ``ocr``:
+
+.. code-block:: bash
+
+   # Disable language token conditioning in a party recognition model
+   $ kraken -i page.tif page.txt segment -bl ocr -m party.safetensors -O add_lang_token=false
+
+   # Lower the detection threshold of a D-FINE segmenter
+   $ kraken -i page.tif page.json segment -i combined.safetensors -O score_threshold=0.3
+
+Values are interpreted as JSON literals (``false`` becomes a boolean, ``0.3``
+a float, ``[1, 2]`` a list); values that do not parse as JSON are used as
+plain strings. Options unknown to every model in the model file cause an
+error, while options only supported by some models in a file combining
+multiple models are applied to those models only.
+
+The options accepted by a particular model file can be listed with the
+``options`` command:
+
+.. code-block:: bash
+
+   # Show the options accepted by the models in a model file
+   $ kraken options combined.safetensors
+
+   # Show all options of kraken and installed plugins grouped by task
+   $ kraken options
 
 Performance Tuning
 ------------------
