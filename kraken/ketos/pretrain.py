@@ -285,6 +285,9 @@ def pretrain(ctx, **kwargs):
         else:
             trainer.fit(model, data_module)
 
+    if not checkpoint_callback.best_model_path or checkpoint_callback.best_model_score is None:
+        logger.warning('No checkpoint was saved during training; skipping conversion to weights file.')
+        return
     score = checkpoint_callback.best_model_score.item()
     message(f'Best model checkpoint: {checkpoint_callback.best_model_path}')
 
