@@ -283,10 +283,13 @@ def train(ctx, **kwargs):
                 trainer.fit(model, data_module)
     except ValueError as e:
         if e.args[0].startswith('Training data and model codec alphabets mismatch') and getattr(m_config, 'resize', 'fail') == 'fail':
-            raise click.BadOptionUsage('resize', 'Mismatched training data for loaded model. Set option `--resize` to `new` or `add`')
+            raise click.BadOptionUsage('resize', 'Mismatched training data for loaded model. Set option `--resize` to `new` or `union`')
         else:
             raise e
 
+    if not checkpoint_callback.best_model_path or checkpoint_callback.best_model_score is None:
+        logger.warning('No checkpoint was saved during training; skipping conversion to weights file.')
+        return
     score = checkpoint_callback.best_model_score.item()
     weight_path = Path(checkpoint_callback.best_model_path).with_name(f'best_{score:.4f}.{m_config.weights_format}')
     opath = convert_models([checkpoint_callback.best_model_path], weight_path, weights_format=m_config.weights_format)
@@ -374,12 +377,13 @@ def test(ctx, **kwargs):
                             num_sanity_val_steps=0)
 
     m_config = config_cls(**cfg_kwargs)
+    model_path = model
     with trainer.init_module(empty_init=False):
-        message(f'Loading from {model}.')
-        if model.endswith('ckpt'):
-            model = module_cls.load_from_checkpoint(model, config=m_config)
+        message(f'Loading from {model_path}.')
+        if str(model_path).endswith('ckpt'):
+            model = module_cls.load_from_checkpoint(model_path, config=m_config, weights_only=False)
         else:
-            model = module_cls.load_from_weights(model, m_config)
+            model = module_cls.load_from_weights(model_path, m_config)
 
     dm_config = data_config_cls(**cfg_kwargs)
 
@@ -396,7 +400,7 @@ def test(ctx, **kwargs):
     with threadpool_limits(limits=ctx.meta['num_threads']):
         test_metrics = trainer.test(model, data_module)
 
-    rep = render_report(model=model,
+    rep = render_report(model=str(model_path),
                         chars=sum(test_metrics.character_counts.values()),
                         errors=test_metrics.num_errors,
                         char_accuracy=test_metrics.cer,

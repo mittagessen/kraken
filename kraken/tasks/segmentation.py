@@ -17,6 +17,7 @@ from kraken.containers import Segmentation, BaselineLine
 from kraken.lib.segmentation import is_in_region, neural_reading_order
 from kraken.models import load_models
 from kraken.configs import SegmentationInferenceConfig
+from kraken.tasks.util import resolve_inference_config, validate_extra_options
 
 if TYPE_CHECKING:
     from os import PathLike
@@ -105,16 +106,40 @@ class SegmentationTaskModel(nn.Module):
 
             >>> segmentation = model.predict(im, config)
         """
+        self.validate_extra_options(config)
+        if config.extra_options:
+            base_fields = set(vars(SegmentationInferenceConfig())) - {'extra_options'}
+            base_opts = {k: v for k, v in config.extra_options.items() if k in base_fields}
+            if base_opts:
+                config = type(config)(**{**config.to_kwargs(), **base_opts})
         segs = []
         for net in self.seg_models:
             logger.info(f'Applying model {type(net).__name__}.')
-            net.prepare_for_inference(config)
+            net_config = resolve_inference_config(net, config, SegmentationInferenceConfig)
+            net.prepare_for_inference(net_config)
             segs.append(net.predict(im=im))
         logger.info(f'Merging {len(segs)} segmentations.')
         segmentation = self._merge_segmentations(segs, config)
         logger.info('Computing reading order(s)')
         im_size = im.size
         return self._compute_additional_line_orders(segmentation, config, im_size=im_size)
+
+    def validate_extra_options(self, config_or_options) -> None:
+        """
+        Checks that all extra options are accepted by the configuration class
+        of at least one wrapped model.
+
+        Options known to only some of the wrapped models are applied to those
+        models only.
+
+        Args:
+            config_or_options: A configuration object or a plain option dict.
+
+        Raises:
+            ValueError: When an option is not a field of any wrapped model's
+            configuration class.
+        """
+        validate_extra_options(self.seg_models + self.ro_models, config_or_options, SegmentationInferenceConfig)
 
     @classmethod
     def load_model(cls, path: Optional[Union[str, 'PathLike']] = None) -> 'SegmentationTaskModel':

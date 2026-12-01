@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import torch
 from PIL import Image
 from pytest import raises
 from difflib import SequenceMatcher
@@ -22,6 +23,7 @@ from kraken.containers import (BaselineLine, BaselineOCRRecord, BBoxLine,
                                BBoxOCRRecord, Segmentation)
 from kraken.configs import RecognitionInferenceConfig, SegmentationInferenceConfig
 from kraken.models import load_models
+from kraken.models.ctc import CTCRecognitionInferenceMixin
 from kraken.tasks import (RecognitionTaskModel,
                           SegmentationTaskModel,
                           ForcedAlignmentTaskModel)
@@ -480,12 +482,63 @@ class TestForcedAlignmentTaskModel(unittest.TestCase):
 
     def test_predict_display_order(self):
         """
-        Tests that aligned records are in display order.
+        Tests that aligned records respect bidi_reordering for logical vs
+        display order and emit string predictions.
         """
         task = ForcedAlignmentTaskModel(self.models)
-        config = RecognitionInferenceConfig()
-        result = task.predict(self.im, self.seg, config)
-        self.assertTrue(result.lines[0]._display_order)
+        res_logical = task.predict(self.im, self.seg, RecognitionInferenceConfig(bidi_reordering=True))
+        self.assertIsInstance(res_logical.lines[0].prediction, str)
+        self.assertFalse(res_logical.lines[0]._display_order)
+
+        res_display = task.predict(self.im, self.seg, RecognitionInferenceConfig(bidi_reordering=False))
+        self.assertIsInstance(res_display.lines[0].prediction, str)
+        self.assertTrue(res_display.lines[0]._display_order)
+
+    def test_predict_partial_unencodable_and_empty_lines(self):
+        """
+        Tests that unencodable characters mixed with encodable text are
+        ignored without shifting token labels, and untranscribed/invalid lines
+        yield empty records.
+        """
+        task = ForcedAlignmentTaskModel(self.models)
+        seg = make_baseline_segmentation(imagename=resources / '000236.png',
+                                         text='Z\u0721')
+        empty_line = BaselineLine(id='empty', baseline=[[0, 10], [100, 10]],
+                                  boundary=[[0, 0], [100, 0], [100, 20], [0, 20]], text='')
+        invalid_line = BaselineLine(id='bad', baseline=[[0, 0], [1, 0]],
+                                    boundary=[[0, 0], [1, 0], [1, 1], [0, 1]], text='\u0721')
+        seg = dataclasses.replace(seg, lines=seg.lines + [empty_line, invalid_line])
+        result = task.predict(self.im, seg, RecognitionInferenceConfig())
+        self.assertEqual(len(result.lines), 3)
+        self.assertEqual(result.lines[0].prediction, '\u0721')
+        self.assertEqual(result.lines[1].prediction, '')
+        self.assertEqual(result.lines[2].prediction, '')
+
+    def test_predict_bbox_horizontal_and_vertical(self):
+        """
+        Tests forced alignment on horizontal and vertical BBoxLine
+        segmentations.
+        """
+        task = ForcedAlignmentTaskModel(self.models)
+        hbox_seg = Segmentation(type='bbox',
+                                imagename=resources / '000236.png',
+                                lines=[BBoxLine(id='b1', bbox=(0, 0, self.im.width, self.im.height), text='\u0721')],
+                                text_direction='horizontal-lr',
+                                script_detection=False)
+        h_res = task.predict(self.im, hbox_seg, RecognitionInferenceConfig())
+        self.assertIsInstance(h_res.lines[0], BBoxOCRRecord)
+        self.assertEqual(h_res.lines[0].prediction, '\u0721')
+        self.assertEqual(len(h_res.lines[0].cuts), 1)
+
+        rot_im = self.im.rotate(270, expand=True)
+        vbox_seg = Segmentation(type='bbox',
+                                imagename=resources / '000236.png',
+                                lines=[BBoxLine(id='b2', bbox=(0, 0, rot_im.width, rot_im.height), text='\u0721')],
+                                text_direction='vertical-lr',
+                                script_detection=False)
+        v_res = task.predict(rot_im, vbox_seg, RecognitionInferenceConfig())
+        self.assertIsInstance(v_res.lines[0], BBoxOCRRecord)
+        self.assertEqual(v_res.lines[0].prediction, '\u0721')
 
     def test_predict_unencodable_text(self):
         """
@@ -514,3 +567,206 @@ class TestForcedAlignmentTaskModel(unittest.TestCase):
         result = task.predict(self.im, seg, config)
         self.assertIsInstance(result, Segmentation)
         self.assertEqual(len(result.lines), 0)
+
+
+class _StubRecognitionConfig(RecognitionInferenceConfig):
+    """Plugin-style recognition config with one extra field."""
+    def __init__(self, **kwargs):
+        self.beam_width = kwargs.pop('beam_width', 4)
+        super().__init__(**kwargs)
+
+
+class _StubRecognitionModel:
+    """Plugin-style recognition model recording the config it receives."""
+    model_type = ['recognition']
+    one_channel_mode = None
+    seg_type = 'baselines'
+    inference_config_cls = _StubRecognitionConfig
+
+    def __init__(self):
+        self.received_config = None
+
+    def prepare_for_inference(self, config):
+        self.received_config = config
+
+    def predict(self, im, segmentation):
+        return iter(())
+
+
+class _StubSegmentationConfig(SegmentationInferenceConfig):
+    """Plugin-style segmentation config with one extra field."""
+    def __init__(self, **kwargs):
+        self.score_threshold = kwargs.pop('score_threshold', 0.5)
+        super().__init__(**kwargs)
+
+
+class _StubSegmentationModel:
+    """Segmentation model stub using the base inference config."""
+    model_type = ['segmentation']
+    user_metadata = {}
+    inference_config_cls = None
+
+    def __init__(self):
+        self.received_config = None
+
+    def prepare_for_inference(self, config):
+        self.received_config = config
+
+    def predict(self, im):
+        return Segmentation(type='bbox',
+                            imagename='stub.png',
+                            text_direction='horizontal-lr',
+                            script_detection=False,
+                            lines=[],
+                            regions={})
+
+
+class _StubPluginSegmentationModel(_StubSegmentationModel):
+    """Segmentation model stub declaring a plugin inference config."""
+    inference_config_cls = _StubSegmentationConfig
+
+
+class TestExtraOptions(unittest.TestCase):
+    """
+    Tests for model-specific inference options (Config.extra_options and
+    per-model configuration resolution in the task models).
+    """
+    def test_recognition_config_upgrade(self):
+        """
+        Tests that the recognition task rebuilds a base config into the class
+        declared by the wrapped model.
+        """
+        task = RecognitionTaskModel([_StubRecognitionModel()])
+        config = task.resolve_config(RecognitionInferenceConfig(padding=32))
+        self.assertIsInstance(config, _StubRecognitionConfig)
+        self.assertEqual(config.beam_width, 4)
+        self.assertEqual(config.padding, 32)
+
+    def test_recognition_extra_options_applied(self):
+        """
+        Tests that extra options override both plugin and base fields.
+        """
+        task = RecognitionTaskModel([_StubRecognitionModel()])
+        config = task.resolve_config(RecognitionInferenceConfig(extra_options={'beam_width': 8,
+                                                                               'padding': 0}))
+        self.assertEqual(config.beam_width, 8)
+        self.assertEqual(config.padding, 0)
+
+    def test_recognition_unknown_extra_option(self):
+        """
+        Tests that unknown extra options raise a ValueError with a suggestion.
+        """
+        task = RecognitionTaskModel([_StubRecognitionModel()])
+        with raises(ValueError, match='beam_width'):
+            task.resolve_config(RecognitionInferenceConfig(extra_options={'beam_widht': 8}))
+
+    def test_recognition_predict_receives_upgraded_config(self):
+        """
+        Tests that prepare_for_inference receives the model-specific config
+        during prediction.
+        """
+        net = _StubRecognitionModel()
+        task = RecognitionTaskModel([net])
+        seg = Segmentation(type='baselines',
+                           imagename='stub.png',
+                           text_direction='horizontal-lr',
+                           script_detection=False,
+                           lines=[])
+        task.predict(None, seg, RecognitionInferenceConfig(extra_options={'beam_width': 2}))
+        self.assertIsInstance(net.received_config, _StubRecognitionConfig)
+        self.assertEqual(net.received_config.beam_width, 2)
+
+    def test_recognition_base_model_passthrough(self):
+        """
+        Tests that models without a declared config class receive the base
+        config with extra options applied to base fields.
+        """
+        net = _StubRecognitionModel()
+        net.inference_config_cls = None
+        task = RecognitionTaskModel([net])
+        config = task.resolve_config(RecognitionInferenceConfig(extra_options={'padding': 48}))
+        self.assertIs(type(config), RecognitionInferenceConfig)
+        self.assertEqual(config.padding, 48)
+
+    def test_segmentation_per_model_configs(self):
+        """
+        Tests that each wrapped segmentation model receives an instance of its
+        own config class with broadcast extra options applied.
+        """
+        plugin_net = _StubPluginSegmentationModel()
+        base_net = _StubSegmentationModel()
+        task = SegmentationTaskModel([plugin_net, base_net])
+        config = SegmentationInferenceConfig(extra_options={'score_threshold': 0.3})
+        task.predict(Image.new('L', (10, 10)), config)
+        self.assertIsInstance(plugin_net.received_config, _StubSegmentationConfig)
+        self.assertEqual(plugin_net.received_config.score_threshold, 0.3)
+        self.assertIs(type(base_net.received_config), SegmentationInferenceConfig)
+
+    def test_segmentation_unknown_extra_option(self):
+        """
+        Tests that options unknown to all wrapped models raise a ValueError.
+        """
+        task = SegmentationTaskModel([_StubPluginSegmentationModel(), _StubSegmentationModel()])
+        with raises(ValueError, match='Unknown option'):
+            task.validate_extra_options({'bogus_option': 1})
+
+    def test_segmentation_partial_broadcast(self):
+        """
+        Tests that options known to only one wrapped model validate.
+        """
+        task = SegmentationTaskModel([_StubPluginSegmentationModel(), _StubSegmentationModel()])
+        task.validate_extra_options({'score_threshold': 0.9})
+
+    def test_compile_config_survives_rebuild(self):
+        """
+        Tests that attributes whose name differs from their keyword argument
+        are not lost when a config is rebuilt into a model-specific class.
+        """
+        task = RecognitionTaskModel([_StubRecognitionModel()])
+        config = task.resolve_config(RecognitionInferenceConfig(compile_config={'mode': 'max-autotune'},
+                                                                extra_options={'beam_width': 8}))
+        self.assertEqual(config.compile_config, {'mode': 'max-autotune'})
+        self.assertEqual(config.beam_width, 8)
+
+    def test_config_subclass_not_downgraded(self):
+        """
+        Tests that a config more specific than the class declared by the model
+        keeps its own class and fields when extra options are applied.
+        """
+        class _DerivedConfig(_StubRecognitionConfig):
+            def __init__(self, **kwargs):
+                self.extra_field = kwargs.pop('extra_field', 'keep me')
+                super().__init__(**kwargs)
+
+        task = RecognitionTaskModel([_StubRecognitionModel()])
+        config = task.resolve_config(_DerivedConfig(extra_options={'beam_width': 8}))
+        self.assertIsInstance(config, _DerivedConfig)
+        self.assertEqual(config.extra_field, 'keep me')
+        self.assertEqual(config.beam_width, 8)
+
+    def test_invalid_inference_config_cls(self):
+        """
+        Tests that a model declaring a config class outside the task's config
+        hierarchy is rejected.
+        """
+        net = _StubRecognitionModel()
+        net.inference_config_cls = SegmentationInferenceConfig
+        task = RecognitionTaskModel([net])
+        with raises(ValueError, match='does not subclass'):
+            task.resolve_config(RecognitionInferenceConfig())
+
+    def test_segmentation_options_not_broadcast(self):
+        """
+        Tests that options are only passed to the models whose config class
+        accepts them rather than relying on constructors dropping them.
+        """
+        plugin_net = _StubPluginSegmentationModel()
+        base_net = _StubSegmentationModel()
+        task = SegmentationTaskModel([plugin_net, base_net])
+        config = SegmentationInferenceConfig(extra_options={'score_threshold': 0.3,
+                                                            'input_padding': 12})
+        task.predict(Image.new('L', (10, 10)), config)
+        self.assertEqual(plugin_net.received_config.score_threshold, 0.3)
+        self.assertEqual(plugin_net.received_config.input_padding, 12)
+        self.assertEqual(base_net.received_config.input_padding, 12)
+        self.assertFalse(hasattr(base_net.received_config, 'score_threshold'))

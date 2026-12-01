@@ -182,3 +182,92 @@ class TestCLIRecognition(unittest.TestCase):
             result = self.runner.invoke(cli, ['-i', str(self.bw_img), fname,
                                               'ocr', '-m', 'nonexistent_model.mlmodel', '-s'])
             self.assertNotEqual(result.exit_code, 0)
+
+
+class TestCLIExtraOptions(unittest.TestCase):
+    """
+    Tests for the -O extra option channel and the options command.
+    """
+
+    def setUp(self):
+        self.runner = CliRunner()
+        self.bw_img = resources / 'bw.png'
+        self.model = resources / 'overfit.mlmodel'
+
+    def test_parse_extra_options(self):
+        """
+        Tests parsing of -O values into JSON literals with string fallback.
+        """
+        from kraken.ketos.util import parse_extra_options
+        parsed = parse_extra_options(('flag=false', 'num=3', 'f=0.25', 'lst=[1, 2]', 'raw=curves'))
+        self.assertEqual(parsed, {'flag': False, 'num': 3, 'f': 0.25, 'lst': [1, 2], 'raw': 'curves'})
+
+    def test_parse_extra_options_invalid(self):
+        """
+        Tests that malformed -O values raise an error.
+        """
+        import click
+        from kraken.ketos.util import parse_extra_options
+        with self.assertRaises(click.BadParameter):
+            parse_extra_options(('no_separator',))
+
+    def test_ocr_extra_option_base_field(self):
+        """
+        Tests that a -O option addressing a base config field is accepted.
+        """
+        with temp_output(suffix='.txt') as fname:
+            result = self.runner.invoke(cli, ['-i', str(self.bw_img), fname,
+                                              'ocr', '-m', str(self.model), '-s',
+                                              '-O', 'padding=32'])
+            self.assertEqual(result.exit_code, 0, msg=result.output)
+
+    def test_ocr_extra_option_unknown(self):
+        """
+        Tests that an unknown -O option aborts with an error.
+        """
+        with temp_output(suffix='.txt') as fname:
+            result = self.runner.invoke(cli, ['-i', str(self.bw_img), fname,
+                                              'ocr', '-m', str(self.model), '-s',
+                                              '-O', 'bogus_option=1'])
+            self.assertNotEqual(result.exit_code, 0)
+            self.assertIn('Unknown option', result.output)
+
+    def test_segment_extra_option_unknown(self):
+        """
+        Tests that an unknown -O option on the baseline segmenter aborts.
+        """
+        with temp_output(suffix='.json') as fname:
+            result = self.runner.invoke(cli, ['-i', str(self.bw_img), fname,
+                                              'segment', '-bl', '-O', 'bogus_option=1'])
+            self.assertNotEqual(result.exit_code, 0)
+            self.assertIn('Unknown option', result.output)
+
+    def test_options_command_with_model(self):
+        """
+        Tests listing options for a specific model file.
+        """
+        from kraken.kraken import options_cmd
+        result = self.runner.invoke(options_cmd, [str(self.model)])
+        self.assertEqual(result.exit_code, 0, msg=result.output)
+        self.assertIn('common recognition options', result.output)
+
+    def test_options_command_without_model(self):
+        """
+        Tests the installed-configuration listing of the options command.
+        """
+        from kraken.kraken import options_cmd
+        result = self.runner.invoke(options_cmd, [])
+        self.assertEqual(result.exit_code, 0, msg=result.output)
+        self.assertIn('common segmentation options', result.output)
+        self.assertIn('common recognition options', result.output)
+
+    def test_ocr_extra_options_field_rejected(self):
+        """
+        Tests that `-O extra_options=...` is not accepted as a config field.
+        """
+        with temp_output(suffix='.txt') as fname:
+            result = self.runner.invoke(cli, ['-i', str(self.bw_img), fname,
+                                              'ocr', '-m', str(self.model), '-s',
+                                              '-O', 'extra_options=1'])
+            self.assertNotEqual(result.exit_code, 0)
+            self.assertIn('Unknown option', result.output)

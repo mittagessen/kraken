@@ -82,6 +82,7 @@ ocr = "kraken.kraken:ocr"
 show = "kraken.kraken:show"
 list = "kraken.kraken:list_models"
 get = "kraken.kraken:get"
+options = "kraken.kraken:options_cmd"
 
 [project.entry-points."ketos.cli"]
 compile = "kraken.ketos.dataset:compile"
@@ -125,6 +126,8 @@ coreml = "kraken.models:write_coreml"
 
 [project.entry-points."kraken.configs"]
 Config = "kraken.configs.base:Config"
+RecognitionInferenceConfig = "kraken.configs.base:RecognitionInferenceConfig"
+SegmentationInferenceConfig = "kraken.configs.base:SegmentationInferenceConfig"
 TrainingConfig = "kraken.configs.base:TrainingConfig"
 TrainingDataConfig = "kraken.configs.base:TrainingDataConfig"
 RecognitionTrainingDataConfig = "kraken.configs.base:RecognitionTrainingDataConfig"

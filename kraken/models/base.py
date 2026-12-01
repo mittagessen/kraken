@@ -8,7 +8,7 @@ import logging
 
 from abc import ABC, abstractmethod
 from collections.abc import Generator
-from typing import Union, Literal, NewType, TYPE_CHECKING
+from typing import ClassVar, Optional, Union, Literal, NewType, TYPE_CHECKING
 
 __all__ = ['BaseModel',
            'RecognitionBaseModel',
@@ -28,6 +28,21 @@ class BaseModel(ABC):
     """
     Base model metaclass that all models inherit from.
     """
+    inference_config_cls: ClassVar[Optional[type['Config']]] = None
+    """
+    The configuration class this model's `prepare_for_inference` takes as an
+    argument. Task models rebuild the configuration they receive into this
+    class, applying any values from its `extra_options`. `None` means the base
+    inference configuration of the task the model is run under (e.g.
+    `SegmentationInferenceConfig` for segmentation). Models serving multiple
+    tasks with differing option sets should keep it at `None`.
+
+    The class has to be a subclass of the base inference configuration of the
+    task the model is run under; a class that is not causes a ValueError when
+    the model is run. To have the options show up in `kraken options` without
+    a model file, register it under the `kraken.configs` entry point group.
+    """
+
     @property
     @abstractmethod
     def _kraken_min_version(self) -> str:
