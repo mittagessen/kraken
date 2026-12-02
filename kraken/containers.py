@@ -401,18 +401,7 @@ class ocr_record(ABC):
         return self._confidences
 
     def __iter__(self):
-        self.idx = -1
-        return self
-
-    @abstractmethod
-    def __next__(self) -> tuple[str,
-                                Union[list[tuple[int, int]],
-                                      tuple[tuple[int, int],
-                                            tuple[int, int],
-                                            tuple[int, int],
-                                            tuple[int, int]]],
-                                float]:
-        pass
+        return zip(self.prediction, self.cuts, self.confidences)
 
     @abstractmethod
     def __getitem__(self, key: Union[int, slice]):
@@ -489,15 +478,6 @@ class BaselineOCRRecord(ocr_record, BaselineLine):
 
     def __repr__(self) -> str:
         return f'pred: {self.prediction} baseline: {self.baseline} boundary: {self.boundary} confidences: {self.confidences}'
-
-    def __next__(self) -> tuple[str, int, float]:
-        if self.idx + 1 < len(self):
-            self.idx += 1
-            return (self.prediction[self.idx],
-                    self._polygon_cuts[self.idx],
-                    self.confidences[self.idx])
-        else:
-            raise StopIteration
 
     def _get_raw_item(self, key: int):
         orig_key = key
@@ -673,15 +653,6 @@ class BBoxOCRRecord(ocr_record, BBoxLine):
 
     def __repr__(self) -> str:
         return f'pred: {self.prediction} bbox: {self.bbox} confidences: {self.confidences}'
-
-    def __next__(self) -> tuple[str, int, float]:
-        if self.idx + 1 < len(self):
-            self.idx += 1
-            return (self.prediction[self.idx],
-                    self.cuts[self.idx],
-                    self.confidences[self.idx])
-        else:
-            raise StopIteration
 
     def _get_raw_item(self, key: int):
         orig_key = key
