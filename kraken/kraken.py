@@ -648,7 +648,7 @@ def ocr(ctx, **kwargs):
         msg = f'No model path for {model_name} found'
         if model_name == DEFAULT_MODEL:
             msg += ('. The default multilingual PP-OCRv6 (medium) model is not installed. '
-                    'Download it with `kraken get` or select a model with `-m`.')
+                    'Download it with `kraken get 10.5281/zenodo.21788409` or select a model with `-m`.')
         raise click.BadParameter(msg)
 
     from kraken.tasks import RecognitionTaskModel
