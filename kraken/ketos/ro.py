@@ -265,6 +265,9 @@ def rotrain(ctx, **kwargs):
         else:
             trainer.fit(model, data_module)
 
+    if not checkpoint_callback.best_model_path or checkpoint_callback.best_model_score is None:
+        logger.warning('No checkpoint was saved during training; skipping conversion to weights file.')
+        return
     score = checkpoint_callback.best_model_score.item()
     weight_path = Path(checkpoint_callback.best_model_path).with_name(f'best_{score:.4f}.{m_config.weights_format}')
     opath = convert_models([checkpoint_callback.best_model_path], weight_path, weights_format=m_config.weights_format)
