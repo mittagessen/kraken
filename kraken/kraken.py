@@ -357,7 +357,6 @@ def process_pipeline(subcommands, input, batch_input, suffix, verbose, format_ty
     from threadpoolctl import threadpool_limits
 
     from kraken.containers import ProcessingStep
-    from kraken.lib.progress import KrakenProgressBar
 
     ctx = click.get_current_context()
 
@@ -370,45 +369,39 @@ def process_pipeline(subcommands, input, batch_input, suffix, verbose, format_ty
             for in_file in glob.glob(str(Path(batch_expr).expanduser()), recursive=True):
                 input.append((Path(in_file), Path(in_file).with_suffix(suffix)))
 
-    # parse pdfs
+    # parse pdfs lazily one page at a time
     if format_type == 'pdf':
         import pyvips
 
         if not batch_input:
             logger.warning('PDF inputs not added with batch option. Manual output filename will be ignored and `-o` utilized.')
-        new_input = []
-        num_pages = 0
-        for (fpath, _) in input:
-            doc = pyvips.Image.new_from_file(fpath, dpi=300, n=-1, access="sequential")
-            if 'n-pages' in doc.get_fields():
-                num_pages += doc.get('n-pages')
 
-        with KrakenProgressBar() as progress:
-            pdf_parse_task = progress.add_task('Extracting PDF pages', total=num_pages, visible=True if not ctx.meta['verbose'] else False)
-            for (fpath, _) in input:
+        def _iter_pdf_pages(pdf_inputs):
+            for (fpath, _) in pdf_inputs:
                 try:
-                    doc = pyvips.Image.new_from_file(fpath, dpi=300, n=-1, access="sequential")
-                    if 'n-pages' not in doc.get_fields():
-                        logger.warning('{fpath} does not contain pages. Skipping.')
-                        continue
-                    n_pages = doc.get('n-pages')
-
-                    dest_dict = {'idx': -1, 'src': fpath, 'uuid': None}
-                    for i in range(0, n_pages):
-                        dest_dict['idx'] += 1
-                        dest_dict['uuid'] = f'_{uuid.uuid4()}'
-                        fd, filename = tempfile.mkstemp(suffix='.png')
-                        os.close(fd)
-                        doc = pyvips.Image.new_from_file(fpath, dpi=300, page=i, access="sequential")
-                        logger.info(f'Saving temporary image {fpath}:{dest_dict["idx"]} to {filename}')
-                        doc.write_to_file(filename)
-                        new_input.append((filename, pdf_format.format(**dest_dict) + suffix))
-                        progress.update(pdf_parse_task, advance=1)
+                    first_page = pyvips.Image.new_from_file(str(fpath), dpi=300, page=0, access='sequential')
                 except pyvips.error.Error:
-                    num_pages -= n_pages
-                    progress.update(pdf_parse_task, total=num_pages)
                     logger.warning(f'{fpath} is not a PDF file. Skipping.')
-        input = new_input
+                    continue
+                if 'n-pages' not in first_page.get_fields():
+                    logger.warning(f'{fpath} does not contain pages. Skipping.')
+                    continue
+                n_pages = first_page.get('n-pages')
+                for i in range(n_pages):
+                    dest_dict = {'idx': i, 'src': fpath, 'uuid': f'_{uuid.uuid4()}'}
+                    fd, filename = tempfile.mkstemp(suffix='.png')
+                    os.close(fd)
+                    try:
+                        page = first_page if i == 0 else pyvips.Image.new_from_file(str(fpath), dpi=300, page=i, access='sequential')
+                        logger.info(f'Saving temporary image {fpath}:{i} to {filename}')
+                        page.write_to_file(filename)
+                    except pyvips.error.Error:
+                        os.unlink(filename)
+                        logger.warning(f'Failed extracting page {i} from {fpath}. Skipping.')
+                        continue
+                    yield (filename, pdf_format.format(**dest_dict) + suffix)
+
+        input = _iter_pdf_pages(input)
         ctx.meta['steps'].insert(0, ProcessingStep(id=f'_{uuid.uuid4()}',
                                                    category='preprocessing',
                                                    description='PDF image extraction',
