@@ -176,7 +176,6 @@ class KrakenTrainer(L.Trainer):
 
         kwargs['callbacks'].extend([KrakenSetOneChannelMode()])
         super().__init__(*args, **kwargs)
-        self.automatic_optimization = False
 
     def test(self, *args, **kwargs) -> TestMetrics:
         super().test(*args, **kwargs)
