@@ -95,10 +95,12 @@ class PPOCRv6RecognitionDataModule(VGSLRecognitionDataModule):
                        max_width=self.hparams.data_config.max_width)
 
     def train_dataloader(self):
+        batch_size = self.trainer.lightning_module.hparams.config.batch_size
         return DataLoader(self.train_set,
-                          batch_size=self.trainer.lightning_module.hparams.config.batch_size,
+                          batch_size=batch_size,
                           num_workers=self.hparams.data_config.num_workers,
                           persistent_workers=self.hparams.data_config.num_workers > 0,
+                          drop_last=len(self.train_set) >= batch_size * max(1, self.trainer.world_size),
                           pin_memory=True,
                           shuffle=True,
                           collate_fn=self._collate_fn,
