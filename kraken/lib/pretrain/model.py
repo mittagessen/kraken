@@ -39,10 +39,8 @@ import torch.nn.functional as F
 
 from torchmetrics import MeanMetric
 
-from lightning.pytorch.callbacks import EarlyStopping
 from lightning.pytorch.utilities.memory import (garbage_collection_cuda,
                                                 is_oom_error)
-from torch.optim import lr_scheduler
 
 from kraken.configs import VGSLPreTrainingConfig
 from kraken.lib.vgsl import TorchVGSLModel, layers
@@ -109,6 +107,8 @@ class RecognitionPretrainModel(KrakenTrainerModule):
     _task = 'recognition'
     _model_class = TorchVGSLModel
     _config_class = VGSLPreTrainingConfig
+    _monitor = 'val_ce'
+    _monitor_mode = 'min'
 
     def __init__(self,
                  config: VGSLPreTrainingConfig,
@@ -301,38 +301,3 @@ class RecognitionPretrainModel(KrakenTrainerModule):
                                                     len_train_set=len(self.trainer.datamodule.train_set),
                                                     loss_tracking_mode='min',
                                                     world_size=self.trainer.world_size)
-
-    def optimizer_step(self, epoch, batch_idx, optimizer, optimizer_closure):
-        # linear warmup between 0 and the initial learning rate `lrate` in `warmup`
-        # steps.
-        if self.hparams.config.warmup and self.trainer.global_step < self.hparams.config.warmup:
-            lr_scale = min(1.0, float(self.trainer.global_step + 1) / self.hparams.config.warmup)
-            for pg in optimizer.param_groups:
-                pg["lr"] = lr_scale * self.hparams.config.lrate
-
-        # update params
-        optimizer.step(closure=optimizer_closure)
-
-    def lr_scheduler_step(self, scheduler, metric):
-        if not self.hparams.config.warmup or self.trainer.global_step >= self.hparams.config.warmup:
-            # step OneCycleLR each batch if not in warmup phase
-            if isinstance(scheduler, lr_scheduler.OneCycleLR):
-                if scheduler.last_epoch < scheduler.total_steps:
-                    scheduler.step()
-            # step every other scheduler epoch-wise
-            elif self.trainer.is_last_batch:
-                if metric is None:
-                    scheduler.step()
-                else:
-                    scheduler.step(metric)
-
-    def configure_callbacks(self):
-        callbacks = []
-        if self.hparams.config.quit == 'early':
-            callbacks.append(EarlyStopping(monitor='val_ce',
-                                           mode='min',
-                                           patience=self.hparams.config.lag,
-                                           min_delta=self.hparams.config.min_delta,
-                                           stopping_threshold=0.0))
-
-        return callbacks
