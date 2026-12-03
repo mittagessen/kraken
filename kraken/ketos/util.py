@@ -94,7 +94,7 @@ def _recursive_update(a: dict[str, Any],
         for param in cmd.params:
             if param.name:
                 valid_keys.add(param.name)
-        accepts_extra = 'extra_options' in valid_keys
+            accepts_extra |= param.name == 'extra_options'
         if isinstance(cmd, click.MultiCommand):
             valid_keys.update(cmd.list_commands(None))
     for k, v in b.items():
@@ -192,22 +192,35 @@ def _arch_extra_options(ctx: click.Context,
     """
     Collects the model-specific options of a command, i.e. the `-O key=value`
     options and the keys in the command's section of the `--config` file that
-    are not options of the command, and rejects keys that are not fields of
-    the selected architecture's training or data config. `-O` values take
+    are not options of the command. `-O` keys that are not fields of the
+    selected architecture's training or data config are rejected, unknown
+    experiment file keys are ignored with a warning. `-O` values take
     precedence over the experiment file.
     """
     names = {param.name for param in ctx.command.params}
+    flags = {opt.lstrip('-'): param.name for param in ctx.command.params for opt in param.opts}
     section = (ctx.meta.get('ketos_user_config') or {}).get(ctx.info_name) or {}
     cli_options = parse_extra_options(ctx.params['extra_options'])
-    options = {k: v for k, v in section.items() if k not in names}
-    options.update(cli_options)
     known = (set(vars(config_cls())) | set(vars(data_config_cls()))) - {'extra_options'}
-    for key in sorted(options.keys() - known):
-        hint = '' if key in cli_options else ' (set in the --config file)'
-        msg = f'Option `{key}`{hint} is not supported by architecture {arch!r}.'
+    options = {}
+    for key, value in section.items():
+        if key in names:
+            continue
+        if key in known:
+            options[key] = value
+            continue
+        msg = f'Ignoring unknown configuration key "{key}" in experiment file.'
+        if key in flags:
+            msg += f' Use the option name "{flags[key]}" instead.'
+        elif (matches := difflib.get_close_matches(key, known | names, n=1)):
+            msg += f' Did you mean "{matches[0]}"?'
+        logger.warning(msg)
+    for key in sorted(cli_options.keys() - known):
+        msg = f'Option `{key}` is not supported by architecture {arch!r}.'
         if (matches := difflib.get_close_matches(key, known, n=1)):
             msg += f' Did you mean `{matches[0]}`?'
         raise click.BadParameter(msg, param_hint='option')
+    options.update(cli_options)
     return options
 
 
