@@ -242,18 +242,12 @@ class BaselineSet(Dataset):
         self.imgs.append(doc.imagename)
 
     def _update_im_mode(self, im):
-        if im.shape[0] == 3:
-            im_mode = b'R'
-        elif im.shape[0] == 1:
-            im_mode = b'L'
-        else:
-            im_mode = b'R'
-        if is_bitonal(im):
-            im_mode = b'1'
-        with self._im_mode.get_lock():
-            if im_mode > self._im_mode.value:
-                logger.info(f'Upgrading "im_mode" from {self._im_mode.value} to {im_mode}')
-                self._im_mode.value = im_mode
+        candidate = b'L' if im.shape[0] == 1 else b'R'
+        if candidate > self._im_mode.value and not is_bitonal(im):
+            with self._im_mode.get_lock():
+                if candidate > self._im_mode.value:
+                    logger.info(f'Upgrading "im_mode" from {self._im_mode.value} to {candidate}')
+                    self._im_mode.value = candidate
 
     def __getitem__(self, idx):
         if idx < -len(self) or idx >= len(self):
