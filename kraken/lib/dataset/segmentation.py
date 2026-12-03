@@ -20,7 +20,7 @@ import multiprocessing as mp
 from collections import defaultdict
 from ctypes import c_char
 from itertools import groupby
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Union
 
 import numpy as np
 import shapely.geometry as geom
@@ -34,7 +34,7 @@ from torchvision import tv_tensors
 from torchvision.transforms import InterpolationMode
 from torchvision.transforms import v2
 
-from kraken.lib.dataset.utils import _get_type
+from kraken.lib.dataset.utils import _expand_padding, _get_type
 from kraken.lib.segmentation import scale_regions
 from kraken.lib.util import is_bitonal, open_image
 
@@ -89,7 +89,7 @@ class BaselineSet(Dataset):
     def __init__(self,
                  class_mapping: dict[str, dict[str, int]],
                  line_width: int = 4,
-                 padding: tuple[int, int, int, int] = (0, 0, 0, 0),
+                 padding: Union[int, tuple[int, int], tuple[int, int, int, int]] = (0, 0, 0, 0),
                  im_transforms: Callable[[Any], torch.Tensor] = v2.Identity(),
                  augmentation: bool = False) -> None:
         """
@@ -97,8 +97,9 @@ class BaselineSet(Dataset):
 
         Args:
             line_width: Height of the baseline in the scaled input.
-            padding: Tuple of ints containing the left/right, top/bottom
-                     padding of the input images.
+            padding: Padding of the input images, either an int, a
+                     (left/right, top/bottom) or a (left, top, right, bottom)
+                     tuple.
             augmentation: Enable/disable augmentation.
             class_mapping: class map.
         """
@@ -160,12 +161,7 @@ class BaselineSet(Dataset):
 
     @pad.setter
     def pad(self, padding) -> None:
-        if isinstance(padding, int):
-            self._pad = (padding, padding, padding, padding)
-        elif len(padding) == 2:
-            self._pad = (padding[0], padding[0], padding[1], padding[1])
-        else:
-            self._pad = tuple(padding)
+        self._pad = _expand_padding(padding)
 
     @property
     def num_classes(self):
@@ -298,7 +294,7 @@ class BaselineSet(Dataset):
     def transform(self, image, target):
         orig_size = image.size
         image = self.transforms(image)
-        pad_l, pad_r, pad_t, pad_b = (0, 0, 0, 0) if getattr(self.transforms, 'pad', None) == 0 else self.pad
+        pad_l, pad_t, pad_r, pad_b = (0, 0, 0, 0) if getattr(self.transforms, 'pad', None) == 0 else self.pad
         unpadded_h = image.shape[1] - pad_t - pad_b
         unpadded_w = image.shape[2] - pad_l - pad_r
         scale = unpadded_w / orig_size[0]

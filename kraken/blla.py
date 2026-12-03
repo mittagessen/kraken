@@ -39,6 +39,7 @@ from typing import Any, Callable, Literal, Optional, Union, TYPE_CHECKING
 
 from kraken.containers import BaselineLine, Region, Segmentation
 from kraken.lib import dataset, vgsl
+from kraken.lib.dataset.utils import _expand_padding
 from kraken.lib.exceptions import (KrakenInputException,
                                    KrakenInvalidModelException)
 from kraken.lib.segmentation import (calculate_polygonal_environment,
@@ -90,12 +91,7 @@ def compute_segmentation_map(im: 'Image.Image',
     model.to(device)
 
     batch, channels, height, width = model.input
-    padding = model.user_metadata.get('hyper_params', {}).get('padding', (0, 0))
-    # expand padding to 4-tuple (left, right, top, bottom)
-    if isinstance(padding, int):
-        padding = (padding,) * 4
-    elif len(padding) == 2:
-        padding = (padding[0], padding[0], padding[1], padding[1])
+    padding = _expand_padding(model.user_metadata.get('hyper_params', {}).get('padding', (0, 0)))
 
     transforms = dataset.ImageInputTransforms(batch, height, width, channels, padding, valid_norm=False)
     tf_idx, _ = next(filter(lambda x: isinstance(x[1], v2.PILToTensor), enumerate(transforms.transforms)))
@@ -123,11 +119,9 @@ def compute_segmentation_map(im: 'Image.Image',
     o = F.interpolate(o, size=scal_im.shape)
     o = torch.sigmoid(o)
     # remove padding
-    padding = [pad if pad else None for pad in padding]
-    padding[1] = -padding[1] if padding[1] else None
-    padding[3] = -padding[3] if padding[3] else None
-    o = o[:, :, padding[2]:padding[3], padding[0]:padding[1]]
-    scal_im = scal_im[padding[2]:padding[3], padding[0]:padding[1]]
+    pad_l, pad_t, pad_r, pad_b = padding
+    o = o[:, :, pad_t:o.shape[2] - pad_b, pad_l:o.shape[3] - pad_r]
+    scal_im = scal_im[pad_t:scal_im.shape[0] - pad_b, pad_l:scal_im.shape[1] - pad_r]
 
     o = o.squeeze().cpu().float().numpy()
     scale = np.divide(im.size, o.shape[:0:-1])

@@ -33,6 +33,7 @@ from typing import Any, TYPE_CHECKING, Optional
 from kraken.lib.util import is_bitonal
 from kraken.containers import BaselineLine, Segmentation, Region
 from kraken.lib.dataset import ImageInputTransforms
+from kraken.lib.dataset.utils import _expand_padding
 from kraken.lib.segmentation import (calculate_polygonal_environment,
                                      is_in_region, scale_polygonal_lines,
                                      scale_regions, vectorize_lines,
@@ -254,12 +255,7 @@ class VGSLSegmentationInference:
             input image to the network ('scal_im', PIL.Image.Image).
         """
         batch, channels, height, width = self.input
-        padding = self._inf_config.input_padding
-        # expand padding to 4-tuple (left, right, top, bottom)
-        if isinstance(padding, int):
-            padding = (padding,) * 4
-        elif len(padding) == 2:
-            padding = (padding[0], padding[0], padding[1], padding[1])
+        padding = _expand_padding(self._inf_config.input_padding)
 
         transforms = ImageInputTransforms(batch, height, width, channels, padding, valid_norm=False, dtype=self._m_dtype)
         tf_idx, _ = next(filter(lambda x: isinstance(x[1], v2.PILToTensor), enumerate(transforms.transforms)))
@@ -275,11 +271,9 @@ class VGSLSegmentationInference:
         o = F.interpolate(o, size=scal_im.shape)
         o = torch.sigmoid(o)
         # remove padding
-        padding = [pad if pad else None for pad in padding]
-        padding[1] = -padding[1] if padding[1] else None
-        padding[3] = -padding[3] if padding[3] else None
-        o = o[:, :, padding[2]:padding[3], padding[0]:padding[1]]
-        scal_im = scal_im[padding[2]:padding[3], padding[0]:padding[1]]
+        pad_l, pad_t, pad_r, pad_b = padding
+        o = o[:, :, pad_t:o.shape[2] - pad_b, pad_l:o.shape[3] - pad_r]
+        scal_im = scal_im[pad_t:scal_im.shape[0] - pad_b, pad_l:scal_im.shape[1] - pad_r]
 
         o = o.squeeze().cpu().float().numpy()
         scale = np.divide(im.size, o.shape[:0:-1])

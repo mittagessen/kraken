@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 from PIL import Image
+import torch
 from pytest import raises
 
 from kraken.containers import BaselineLine, BBoxLine, Segmentation
@@ -309,6 +310,29 @@ class TestBaselineSet(unittest.TestCase):
         ds.add(self.doc)
         sample = ds[0]
         self.assertEqual(sample['image'].shape[1:], sample['target'].shape[1:])
+
+    def test_baselineset_4tuple_padding(self):
+        """
+        Test that a (left, top, right, bottom) padding places the target at
+        the same offset as the image padding.
+        """
+        class_mapping = {
+            'aux': {'_start_separator': 0, '_end_separator': 1},
+            'baselines': {'$par': 2},
+            'regions': {'$par': 3},
+        }
+        pad = (16, 8, 4, 2)
+        samples = []
+        for padding in (0, pad):
+            tf = ImageInputTransforms(batch=1, height=200, width=0, channels=1, pad=padding, valid_norm=False)
+            ds = BaselineSet(class_mapping=class_mapping, padding=padding, im_transforms=tf)
+            ds.add(self.doc)
+            samples.append(ds[0])
+        unpadded, padded = samples
+        self.assertEqual(padded['image'].shape[1:], padded['target'].shape[1:])
+        h, w = padded['target'].shape[1:]
+        cropped = padded['target'][:, pad[1]:h - pad[3], pad[0]:w - pad[2]]
+        self.assertTrue(torch.equal(cropped, unpadded['target']))
 
 
 class TestInputTransforms(unittest.TestCase):

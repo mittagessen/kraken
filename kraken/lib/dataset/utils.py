@@ -51,6 +51,18 @@ def _get_type(tags: dict, default='default') -> str:
         return default
 
 
+def _expand_padding(padding: Union[int, tuple[int, int], tuple[int, int, int, int]]) -> tuple[int, int, int, int]:
+    """
+    Expands an int, (left/right, top/bottom), or (left, top, right, bottom)
+    padding to a (left, top, right, bottom) tuple, the order `v2.Pad` uses.
+    """
+    if isinstance(padding, numbers.Number):
+        return (padding,) * 4
+    if len(padding) == 2:
+        return (padding[0], padding[1], padding[0], padding[1])
+    return tuple(padding)
+
+
 class ImageInputTransforms(transforms.Compose):
     def __init__(self,
                  batch: int,
