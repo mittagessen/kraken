@@ -29,7 +29,6 @@ import torch.nn.functional as F
 
 from torch.optim import lr_scheduler
 from torch.utils.data import DataLoader
-from lightning.pytorch.callbacks import EarlyStopping
 from torchmetrics.text import CharErrorRate, WordErrorRate
 
 from kraken.lib.codec import PytorchCodec
@@ -134,6 +133,7 @@ class PPOCRv6RecognitionModel(KrakenTrainerModule):
     _config_class = PPOCRv6RecognitionTrainingConfig
     _data_config_class = PPOCRv6RecognitionTrainingDataConfig
     _data_module_class = PPOCRv6RecognitionDataModule
+    _monitor = 'val_accuracy'
 
     def __init__(self,
                  config: PPOCRv6RecognitionTrainingConfig,
@@ -518,17 +518,6 @@ class PPOCRv6RecognitionModel(KrakenTrainerModule):
         checkpoint['_one_channel_mode'] = self.net.one_channel_mode
         checkpoint['_seg_type'] = self.trainer.datamodule.train_set.dataset.seg_type
 
-    def configure_callbacks(self):
-        callbacks = []
-        if self.hparams.config.quit == 'early':
-            callbacks.append(EarlyStopping(monitor='val_accuracy',
-                                           mode='max',
-                                           patience=self.hparams.config.lag,
-                                           min_delta=self.hparams.config.min_delta,
-                                           stopping_threshold=1.0))
-
-        return callbacks
-
     @property
     def _uses_muon(self) -> bool:
         return self.hparams.config.optimizer == 'AdamW+Muon'
@@ -589,29 +578,15 @@ class PPOCRv6RecognitionModel(KrakenTrainerModule):
                 'lr_scheduler': {'scheduler': scheduler, 'interval': 'step'}}
 
     def optimizer_step(self, epoch, batch_idx, optimizer, optimizer_closure):
-        # linear warmup between 0 and the initial learning rate `lrate` in `warmup`
-        # steps (for AdamW+Muon, warmup is baked into the LambdaLR schedule).
-        if not self._uses_muon and self.hparams.config.warmup and self.trainer.global_step < self.hparams.config.warmup:
-            lr_scale = min(1.0, float(self.trainer.global_step + 1) / self.hparams.config.warmup)
-            for pg in optimizer.param_groups:
-                pg["lr"] = lr_scale * self.hparams.config.lrate
-
-        # update params
-        optimizer.step(closure=optimizer_closure)
+        # for AdamW+Muon, warmup is baked into the LambdaLR schedule
+        if self._uses_muon:
+            optimizer.step(closure=optimizer_closure)
+        else:
+            super().optimizer_step(epoch, batch_idx, optimizer, optimizer_closure)
 
     def lr_scheduler_step(self, scheduler, metric):
         if self._uses_muon:
             # per-step warmup/cosine schedule
             scheduler.step()
-            return
-        if not self.hparams.config.warmup or self.trainer.global_step >= self.hparams.config.warmup:
-            # step OneCycleLR each batch if not in warmup phase
-            if isinstance(scheduler, lr_scheduler.OneCycleLR):
-                if scheduler.last_epoch < scheduler.total_steps:
-                    scheduler.step()
-            # step every other scheduler epoch-wise
-            elif self.trainer.is_last_batch:
-                if metric is None:
-                    scheduler.step()
-                else:
-                    scheduler.step(metric)
+        else:
+            super().lr_scheduler_step(scheduler, metric)

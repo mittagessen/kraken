@@ -445,6 +445,7 @@ Store the model as ``self.net`` so ketos can export it after training.
         _config_class = LineOCRTrainingConfig
         _data_config_class = LineOCRDataConfig
         _data_module_class = LineOCRDataModule
+        _monitor = 'val_metric'
 
         def __init__(self, config, model=None):
             super().__init__()
@@ -459,9 +460,6 @@ Store the model as ``self.net`` so ketos can export it after training.
             accuracy = ...
             self.log('val_metric', accuracy)
 
-        def configure_optimizers(self):
-            return AdamW(self.net.parameters(), lr=self.hparams.config.lrate)
-
         def _save_checkpoint_extras(self, checkpoint):
             checkpoint['model_metadata'] = dict(self.net.user_metadata)
 
@@ -475,6 +473,15 @@ Store the model as ``self.net`` so ketos can export it after training.
             self.test_metrics = ...  # Build a RecognitionTestMetrics instance.
 
 During checkpoint loading, ``_build_net_from_checkpoint()`` reconstructs the model from the metadata written by ``_save_checkpoint_extras()`` before Lightning restores the weights.
+
+By setting ``_monitor`` to the name of a validation metric the trainer logs to, the :py:class:`~kraken.train.base.KrakenTrainerModule` picks up which metric to use for early stopping when the ``quit`` attribute is set to ``early`` on the configuration object.
+With ``--quit early`` the base class then stops training once the metric has not improved by at least ``--min-delta`` for ``--lag`` validation runs.
+``_monitor_mode`` selects whether higher (``'max'``, the default) or lower (``'min'``) values are better.
+Modules that leave ``_monitor`` unset do not support early stopping.
+To add other callbacks, override ``configure_callbacks()`` and extend the list returned by ``super().configure_callbacks()``.
+
+The base class also implements ``optimizer_step()`` and ``lr_scheduler_step()`` for the schedules built by ``kraken.train.utils.configure_optimizer_and_lr_scheduler()``.
+Trainers that return their own per-step schedulers from ``configure_optimizers()`` should override both methods.
 
 For recognition testing, assign a :py:class:`~kraken.train.utils.RecognitionTestMetrics` instance to ``self.test_metrics`` for the ketos report.
 

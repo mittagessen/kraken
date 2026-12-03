@@ -26,8 +26,6 @@ from functools import partial
 from typing import Optional, TYPE_CHECKING
 from collections import Counter
 from collections.abc import Callable
-from torch.optim import lr_scheduler
-from lightning.pytorch.callbacks import EarlyStopping
 from torchmetrics.text import CharErrorRate, WordErrorRate
 from torch.utils.data import DataLoader, Subset, random_split
 
@@ -289,6 +287,7 @@ class VGSLRecognitionModel(KrakenTrainerModule):
     _config_class = VGSLRecognitionTrainingConfig
     _data_config_class = VGSLRecognitionTrainingDataConfig
     _data_module_class = VGSLRecognitionDataModule
+    _monitor = 'val_accuracy'
 
     def __init__(self,
                  config: VGSLRecognitionTrainingConfig,
@@ -605,51 +604,14 @@ class VGSLRecognitionModel(KrakenTrainerModule):
         checkpoint['_seg_type'] = self.trainer.datamodule.train_set.dataset.seg_type
 
     def configure_callbacks(self):
-        callbacks = []
-        if self.hparams.config.quit == 'early':
-            callbacks.append(EarlyStopping(monitor='val_accuracy',
-                                           mode='max',
-                                           patience=self.hparams.config.lag,
-                                           min_delta=self.hparams.config.min_delta,
-                                           stopping_threshold=1.0))
+        callbacks = super().configure_callbacks()
         if self.hparams.config.freeze_backbone > 0 and not any(isinstance(cb, KrakenFreezeBackbone) for cb in self.trainer.callbacks):
             callbacks.append(KrakenFreezeBackbone(self.hparams.config.freeze_backbone))
-
         return callbacks
 
-    # configuration of optimizers and learning rate schedulers
-    # --------------------------------------------------------
-    #
-    # All schedulers are created internally with a frequency of step to enable
-    # batch-wise learning rate warmup. In lr_scheduler_step() calls to the
-    # scheduler are then only performed at the end of the epoch.
     def configure_optimizers(self):
         return configure_optimizer_and_lr_scheduler(self.hparams.config,
                                                     self.net.parameters(),
                                                     len_train_set=len(self.trainer.datamodule.train_set),
                                                     loss_tracking_mode='max',
                                                     world_size=self.trainer.world_size)
-
-    def optimizer_step(self, epoch, batch_idx, optimizer, optimizer_closure):
-        # linear warmup between 0 and the initial learning rate `lrate` in `warmup`
-        # steps.
-        if self.hparams.config.warmup and self.trainer.global_step < self.hparams.config.warmup:
-            lr_scale = min(1.0, float(self.trainer.global_step + 1) / self.hparams.config.warmup)
-            for pg in optimizer.param_groups:
-                pg["lr"] = lr_scale * self.hparams.config.lrate
-
-        # update params
-        optimizer.step(closure=optimizer_closure)
-
-    def lr_scheduler_step(self, scheduler, metric):
-        if not self.hparams.config.warmup or self.trainer.global_step >= self.hparams.config.warmup:
-            # step OneCycleLR each batch if not in warmup phase
-            if isinstance(scheduler, lr_scheduler.OneCycleLR):
-                if scheduler.last_epoch < scheduler.total_steps:
-                    scheduler.step()
-            # step every other scheduler epoch-wise
-            elif self.trainer.is_last_batch:
-                if metric is None:
-                    scheduler.step()
-                else:
-                    scheduler.step(metric)
