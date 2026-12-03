@@ -405,7 +405,7 @@ class BLLASegmentationModel(KrakenTrainerModule):
                 three_ch = np.stack([pred_np[self.start_sep_idx],
                                      pred_np[self.end_sep_idx],
                                      pred_np[cls_idx]])
-                pred_lines = vectorize_lines(three_ch)
+                pred_lines = vectorize_lines(three_ch, device=self.device)
                 for pl in pred_lines:
                     pts = torch.tensor(pl, dtype=torch.float32)
                     all_pred_polylines.append(interpolate_polyline(pts))
@@ -491,7 +491,7 @@ class BLLASegmentationModel(KrakenTrainerModule):
             three_ch = np.stack([pred_np[self.start_sep_idx],
                                  pred_np[self.end_sep_idx],
                                  pred_np[cls_idx]])
-            pred_lines = vectorize_lines(three_ch)
+            pred_lines = vectorize_lines(three_ch, device=self.device)
             cls_pred_polylines = []
             for pl in pred_lines:
                 pts = torch.tensor(pl, dtype=torch.float32)
