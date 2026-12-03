@@ -411,14 +411,15 @@ class TestKetosExtraOptions(unittest.TestCase):
         # -O takes precedence over the experiment file
         self.assertEqual(cfg_kwargs['freeze_backbone'], 5)
 
-    def test_yaml_unknown_option_rejected(self):
+    def test_yaml_unknown_option_ignored(self):
         with self.runner.isolated_filesystem():
             with open('conf.yml', 'w') as fp:
-                fp.write('train:\n  lrat: 0.1\n')
-            result = self.runner.invoke(ketos_cli, ['-d', 'cpu', '--config', 'conf.yml', 'train', 'foo.png'])
-        self.assertNotEqual(result.exit_code, 0)
-        self.assertIn('Option `lrat` (set in the --config file) is not supported', result.output)
-        self.assertIn('Did you mean `lrate`?', result.output)
+                fp.write('train:\n  lrat: 0.1\n  output: foo\n')
+            with self.assertLogs('kraken', level='WARNING') as cm:
+                result = self.runner.invoke(ketos_cli, ['-d', 'cpu', '--config', 'conf.yml', 'train', 'foo.png'])
+        self.assertNotIn('is not supported', result.output)
+        self.assertIn('Ignoring unknown configuration key "lrat" in experiment file. Did you mean "lrate"?', cm.output[0])
+        self.assertIn('Ignoring unknown configuration key "output" in experiment file. Use the option name "checkpoint_path" instead.', cm.output[1])
 
     def test_segtrain_options_reach_configs(self):
         from kraken.configs import BLLASegmentationTrainingConfig

@@ -542,15 +542,18 @@ class TestForcedAlignmentTaskModel(unittest.TestCase):
 
     def test_predict_unencodable_text(self):
         """
-        Tests that lines with text the model cannot encode at all raise
-        ValueError.
+        Tests that lines with text the model cannot encode at all produce
+        empty records, or raise ValueError with raise_on_error.
         """
         task = ForcedAlignmentTaskModel(self.models)
-        config = RecognitionInferenceConfig()
         seg = make_baseline_segmentation(imagename=resources / '000236.png',
                                          text='ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ')
+        result = task.predict(self.im, seg, RecognitionInferenceConfig())
+        self.assertEqual(len(result.lines), 1)
+        self.assertEqual(result.lines[0].prediction, '')
+        self.assertEqual(len(result.lines[0].cuts), 0)
         with raises(ValueError):
-            task.predict(self.im, seg, config)
+            task.predict(self.im, seg, RecognitionInferenceConfig(raise_on_error=True))
 
     def test_predict_empty_segmentation(self):
         """
