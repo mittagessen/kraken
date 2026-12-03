@@ -522,6 +522,7 @@ class PPOCRv6RecognitionModel(KrakenTrainerModule):
             callbacks.append(EarlyStopping(monitor='val_accuracy',
                                            mode='max',
                                            patience=self.hparams.config.lag,
+                                           min_delta=self.hparams.config.min_delta,
                                            stopping_threshold=1.0))
 
         return callbacks

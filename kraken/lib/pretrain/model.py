@@ -332,6 +332,7 @@ class RecognitionPretrainModel(KrakenTrainerModule):
             callbacks.append(EarlyStopping(monitor='val_ce',
                                            mode='min',
                                            patience=self.hparams.config.lag,
+                                           min_delta=self.hparams.config.min_delta,
                                            stopping_threshold=0.0))
 
         return callbacks
