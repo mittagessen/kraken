@@ -87,6 +87,10 @@ class Config:
         """
         return dict(vars(self))
 
+    def __setstate__(self, state):
+        self.__dict__.update(vars(type(self)()))
+        self.__dict__.update(state)
+
 
 class TrainingDataConfig:
     """
@@ -120,6 +124,10 @@ class TrainingDataConfig:
         self.num_workers = kwargs.pop('num_workers', 1)
         self.augment = kwargs.pop('augment', False)
         self.batch_size = kwargs.pop('batch_size', 1)
+
+    def __setstate__(self, state):
+        self.__dict__.update(vars(type(self)()))
+        self.__dict__.update(state)
 
 
 class SegmentationTrainingDataConfig(TrainingDataConfig):
