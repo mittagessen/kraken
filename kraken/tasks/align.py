@@ -120,6 +120,13 @@ class ForcedAlignmentTaskModel(nn.Module):
             # encode into labels, ignoring unencodable sequences
             labels = self.net.codec.encode(do_text).long()
 
+            if not len(labels):
+                msg = f'Could not align line {idx}. "{line.text}" contains no characters encodable by the model.'
+                if resolved_config.raise_on_error:
+                    raise ValueError(msg)
+                logger.warning(msg)
+                records.append(record.__class__('', [], [], line))
+                continue
             if record.logits.shape[-1] < 2 * len(labels):
                 logger.warning(f'Could not align line {idx}. Output sequence length {record.logits.shape[-1]} < '
                                f'{2 * len(labels)} (length of "{line.text}" after encoding).')
@@ -127,7 +134,14 @@ class ForcedAlignmentTaskModel(nn.Module):
                 continue
             emission = (record.logits.float().cpu() / resolved_config.temperature).log_softmax(0).T
             trellis = get_trellis(emission, labels)
-            path = backtrack(trellis, emission, labels)
+            try:
+                path = backtrack(trellis, emission, labels)
+            except ValueError:
+                if resolved_config.raise_on_error:
+                    raise
+                logger.warning(f'Could not align line {idx}. No alignment path found.')
+                records.append(record.__class__('', [], [], line))
+                continue
             decoded = self.net.codec.decode(merge_repeats(path, labels))
             pred_str = ''.join(x[0] for x in decoded)
             pos = []
