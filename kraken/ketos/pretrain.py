@@ -115,12 +115,16 @@ Image.MAX_IMAGE_PIXELS = 20000 ** 2
 @click.option('-g',
               '--gamma',
               type=float,
-              help='Decay factor for exponential, step, and reduceonplateau learning rate schedules')
+              help='Decay factor for exponential and step learning rate schedules')
 @click.option('--legacy-polygons', is_flag=True, help='Deprecated and ignored.')
 @click.option('-ss',
               '--step-size',
               type=int,
               help='Number of validation runs between learning rate decay for exponential and step LR schedules')
+@click.option('--sched-factor',
+              'rop_factor',
+              type=float,
+              help='Decay factor for reduceonplateau LR schedule.')
 @click.option('--sched-patience',
               'rop_patience',
               type=int,
