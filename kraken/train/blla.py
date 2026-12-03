@@ -362,6 +362,7 @@ class BLLASegmentationModel(KrakenTrainerModule):
         x, y = batch['image'], batch['target']
         output, _ = self.net(x)
         output = F.interpolate(output, size=(y.size(2), y.size(3)))
+        y = y.to(dtype=output.dtype)
         loss = self.criterion(output, y)
         if self.dice is not None:
             loss = loss + self.dice_weight * self.dice(torch.sigmoid(output), y)

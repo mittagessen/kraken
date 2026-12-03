@@ -303,7 +303,7 @@ class BaselineSet(Dataset):
         unpadded_w = image.shape[2] - pad_l - pad_r
         scale = unpadded_w / orig_size[0]
         t_shape = (unpadded_h, unpadded_w)
-        t = torch.zeros((self.num_classes,) + t_shape)
+        t = np.zeros((self.num_classes,) + t_shape, dtype=np.uint8)
         start_sep_cls = self.class_mapping['aux']['_start_separator']
         end_sep_cls = self.class_mapping['aux']['_end_separator']
 
@@ -341,7 +341,7 @@ class BaselineSet(Dataset):
                 region = np.array(scale_regions([clamped], scale)[0])
                 rr, cc = polygon(region[:, 1], region[:, 0], shape=t_shape)
                 t[cls_idx, rr, cc] = 1
-        target = F.pad(t, (pad_l, pad_r, pad_t, pad_b))
+        target = F.pad(torch.from_numpy(t), (pad_l, pad_r, pad_t, pad_b))
         if self.aug:
             image, target = self.aug(image, target)
         return image, target, dict(scaled_baselines)
