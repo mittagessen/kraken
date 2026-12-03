@@ -267,7 +267,8 @@ class KrakenSetOneChannelMode(Callback):
     """
     def on_train_epoch_end(self, trainer: "L.Trainer", pl_module: "L.LightningModule") -> None:
         # fill one_channel_mode after 1 iteration over training data set
-        if not trainer.sanity_checking and trainer.current_epoch == 0 and getattr(pl_module, 'net', None) is not None and pl_module.net.input[1] == 1:
+        net = getattr(pl_module, 'net', None)
+        if not trainer.sanity_checking and trainer.current_epoch == 0 and getattr(net, 'input', (None, None))[1] == 1:
             ds = trainer.datamodule.train_set
             im_mode = getattr(ds.dataset.transforms, 'im_mode', ds.dataset.im_mode)
             mode = '1' if im_mode == '1' else 'L'
