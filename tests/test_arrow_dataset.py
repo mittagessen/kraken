@@ -19,7 +19,7 @@ resources = thisfile / 'resources'
 
 
 def _validate_ds(self, path, num_lines, num_empty_lines, ds_type):
-    with pa.memory_map(path, 'rb') as source:
+    with pa.memory_map(str(path), 'rb') as source:
         ds_table = pa.ipc.open_file(source).read_all()
         raw_metadata = ds_table.schema.metadata
         if not raw_metadata or b'lines' not in raw_metadata:

@@ -179,7 +179,7 @@ class ArrowIPCRecognitionDataset(Dataset):
             file: Location of the precompiled dataset file.
         """
         # extract metadata and update alphabet
-        with pa.memory_map(file, 'rb') as source:
+        with pa.memory_map(str(file), 'rb') as source:
             ds_table = pa.ipc.open_file(source).read_all()
             raw_metadata = ds_table.schema.metadata
             if not raw_metadata or b'lines' not in raw_metadata:
