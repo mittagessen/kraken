@@ -377,8 +377,8 @@ def segment(im: PIL.Image.Image,
         if 'ro_model' in net.aux_layers or 'ro_model_regions' in net.aux_layers:
             logger.info(f'Using reading order model(s) found in segmentation model {type(net).__name__}.')
             flat_regs = [reg for rgs in _regions.values() for reg in rgs]
-            line_ro = net.aux_layers.get('ro_model')
-            region_ro = net.aux_layers.get('ro_model_regions')
+            line_ro = net.aux_layers['ro_model'] if 'ro_model' in net.aux_layers else None
+            region_ro = net.aux_layers['ro_model_regions'] if 'ro_model_regions' in net.aux_layers else None
 
             # Region ordering
             if region_ro and flat_regs:
@@ -464,7 +464,7 @@ def segment(im: PIL.Image.Image,
             logger.warning('Multiple models produced line output. This is '
                            'likely unintended. Suppressing neural reading '
                            'order.')
-        else:
+        elif _lines:
             order = _order
 
         lines.extend(_lines)
@@ -484,6 +484,10 @@ def segment(im: PIL.Image.Image,
     all_regions = [reg for rgs in regions.values() for reg in rgs]
     basic_lo = reading_order_fn(lines=lines, regions=all_regions, text_direction=text_direction[-2:])
     lines = [lines[idx] for idx in basic_lo]
+    # the neural reading order indexes the lines before reordering
+    if order is not None:
+        new_idx = {old: new for new, old in enumerate(basic_lo)}
+        order = [new_idx[int(idx)] for idx in order]
 
     # assign region IDs
     blls = []
