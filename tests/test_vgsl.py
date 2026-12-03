@@ -114,3 +114,21 @@ class TestVGSL(unittest.TestCase):
             net.save_model(path)
             loaded = load_models(path, tasks=['recognition'])[0]
             self.assertEqual(loaded.codec.c2l, net.codec.c2l)
+
+    def test_dropout_leading_dot_and_legacy_spec(self):
+        """
+        Tests that leading-dot dropout specs serialize cleanly and legacy
+        Do.{name}<digits> specs still deserialize.
+        """
+        net = vgsl.TorchVGSLModel(vgsl='[1,48,0,1 Cr3,3,4 Do.1,2 S1(1x0)1,3 O1c10]')
+        self.assertIn('Do{Do_1}.1,2', net.user_metadata['vgsl'])
+        self.assertAlmostEqual(net.nn[1].p, 0.1)
+        self.assertEqual(net.nn[1].dim, 2)
+
+        legacy = vgsl.TorchVGSLModel(vgsl='[1,48,0,1 Cr{C_0}3,3,4 Do.{Do_1}1,2 S{S_2}1(1x0)1,3 O{O_3}1c10]')
+        self.assertIn('Do{Do_1}.1,2', legacy.user_metadata['vgsl'])
+        self.assertAlmostEqual(legacy.nn[1].p, 0.1)
+        self.assertEqual(legacy.nn[1].dim, 2)
+
+        with raises(ValueError):
+            vgsl.TorchVGSLModel(vgsl='[1,48,0,1 Cr3,3,4 Do..5 S1(1x0)1,3 O1c10]')

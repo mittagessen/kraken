@@ -1535,8 +1535,8 @@ def extract_polygons(im: Image.Image,
                 ).T + baseline[:1]
 
                 # extract bounding box patch
-                c_dst_min, c_dst_max = int(pol_dst_pts[:, 0].min()), int(pol_dst_pts[:, 0].max())
-                r_dst_min, r_dst_max = int(pol_dst_pts[:, 1].min()), int(pol_dst_pts[:, 1].max())
+                c_dst_min, c_dst_max = int(np.floor(pol_dst_pts[:, 0].min())), int(np.floor(pol_dst_pts[:, 0].max()))
+                r_dst_min, r_dst_max = int(np.floor(pol_dst_pts[:, 1].min())), int(np.floor(pol_dst_pts[:, 1].max()))
                 output_shape = np.around((r_dst_max - r_dst_min + 1, c_dst_max - c_dst_min + 1))
                 patch = im.crop((c_min, r_min, c_max + 1, r_max + 1))
                 # offset src points by patch shape

@@ -57,7 +57,7 @@ class VGSLBlock:
         else:
             name = '{}_{}'.format(re.sub(r'\W+', '_', layer), idx)
         block = re.sub(r'\{.+\}', '', block)
-        lsplits = re.split(r'(^[^\d]+)', block)
+        lsplits = re.split(r'(^[^\d.]+)', block)
         lsplits.insert(-1, '{{{}}}'.format(name))
         self._block = ''.join(lsplits)
         self._name = name
@@ -612,16 +612,21 @@ class TorchVGSLModel(nn.Module,
                       idx: int,
                       target_output_shape: Optional[tuple[int, int, int, int]] = None) -> Union[tuple[None, None, None],
                                                                                                 tuple[tuple[int, int, int, int], str, Callable]]:
-        pattern = re.compile(r'(?P<type>Do)(?P<name>{\w+})?(?P<p>(\d+(\.\d*)?|\.\d+))?(,(?P<dim>\d+))?')
+        pattern = re.compile(r'(?P<type>Do)(?:(?P<legacy_dot>\.)(?P<legacy_name>{\w+})(?P<legacy_p>\d+)|(?P<name>{\w+})?(?P<p>(\d+(\.\d*)?|\.\d+))?)(,(?P<dim>\d+))?')
         m = pattern.fullmatch(blocks[idx])
         if not m:
             return None, None, None
-        prob = float(m.group('p')) if m.group('p') else 0.5
+        if m.group('legacy_dot'):
+            name = m.group('legacy_name')
+            prob = float('.' + m.group('legacy_p'))
+        else:
+            name = m.group('name')
+            prob = float(m.group('p')) if m.group('p') else 0.5
         dim = int(m.group('dim')) if m.group('dim') else 1
         fn = layers.Dropout(prob, dim)
         self.idx += 1
         logger.debug('{}\t\tdropout\tprobability {} dims {}'.format(self.idx, prob, dim))
-        return fn.get_shape(input), [VGSLBlock(blocks[idx], m.group('type'), m.group('name'), self.idx)], fn
+        return fn.get_shape(input), [VGSLBlock(blocks[idx], m.group('type'), name, self.idx)], fn
 
     def build_addition(self,
                        input: tuple[int, int, int, int],
