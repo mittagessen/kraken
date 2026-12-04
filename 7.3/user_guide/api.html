@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+
+<html lang="en" data-content_root="../">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <title>Introduction to the python API &#8212; kraken  documentation</title>
+    <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=03e43079" />
+    <link rel="stylesheet" type="text/css" href="../_static/basic.css?v=b08954a9" />
+    <link rel="stylesheet" type="text/css" href="../_static/alabaster.css?v=27fed22d" />
+    <link rel="stylesheet" type="text/css" href="../_static/graphviz.css?v=4ae1632d" />
+    <link rel="stylesheet" type="text/css" href="../_static/custom.css?v=89a84cc7" />
+    <script src="../_static/documentation_options.js?v=5929fcd5"></script>
+    <script src="../_static/doctools.js?v=9bcbadda"></script>
+    <script src="../_static/sphinx_highlight.js?v=dc90522c"></script>
+    <link rel="canonical" href="kraken.re/user_guide/api.html" />
+    <link rel="index" title="Index" href="../genindex.html" />
+    <link rel="search" title="Search" href="../search.html" />
+    <link rel="next" title="Python API" href="../api/index.html" />
+    <link rel="prev" title="Model Management" href="models.html" />
+   
+  <link rel="stylesheet" href="../_static/custom.css" type="text/css" />
+  
+
+  
+  
+
+  </head><body>
+  
+
+    <div class="document">
+      <div class="documentwrapper">
+        <div class="bodywrapper">
+          
+
+          <div class="body" role="main">
+            
+  <section id="introduction-to-the-python-api">
+<span id="api-introduction"></span><h1>Introduction to the python API<a class="headerlink" href="#introduction-to-the-python-api" title="Link to this heading">¶</a></h1>
+<p>kraken provides a powerful python API for programmatic access to all its
+functionality. This guide provides a basic introduction to the most important
+parts of the API.</p>
+<section id="high-level-api">
+<h2>High-Level API<a class="headerlink" href="#high-level-api" title="Link to this heading">¶</a></h2>
+<p>The easiest way to use kraken programmatically is through the high-level API
+in the <a class="reference internal" href="../api/reference.html#module-kraken.tasks" title="kraken.tasks"><code class="xref py py-mod docutils literal notranslate"><span class="pre">kraken.tasks</span></code></a> module. This API provides a set of task-oriented
+classes for segmentation, recognition, and forced alignment.</p>
+<section id="segmentation">
+<h3>Segmentation<a class="headerlink" href="#segmentation" title="Link to this heading">¶</a></h3>
+<p>To segment an image, you can use the <a class="reference internal" href="../api/reference.html#kraken.tasks.SegmentationTaskModel" title="kraken.tasks.SegmentationTaskModel"><code class="xref py py-class docutils literal notranslate"><span class="pre">SegmentationTaskModel</span></code></a> class.
+It returns a <a class="reference internal" href="../api/reference.html#kraken.containers.Segmentation" title="kraken.containers.Segmentation"><code class="xref py py-class docutils literal notranslate"><span class="pre">Segmentation</span></code></a> object containing the
+segmentation results.</p>
+<p>The lines within the <cite>Segmentation</cite> object can be of two types, depending on
+the model used:</p>
+<ul class="simple">
+<li><p><a class="reference internal" href="../api/reference.html#kraken.containers.BaselineLine" title="kraken.containers.BaselineLine"><code class="xref py py-class docutils literal notranslate"><span class="pre">BaselineLine</span></code></a> for models that output baselines and polygons.</p></li>
+<li><p><a class="reference internal" href="../api/reference.html#kraken.containers.BBoxLine" title="kraken.containers.BBoxLine"><code class="xref py py-class docutils literal notranslate"><span class="pre">BBoxLine</span></code></a> for models that output bounding boxes.</p></li>
+</ul>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">PIL</span><span class="w"> </span><span class="kn">import</span> <span class="n">Image</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">kraken.tasks</span><span class="w"> </span><span class="kn">import</span> <span class="n">SegmentationTaskModel</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">kraken.configs</span><span class="w"> </span><span class="kn">import</span> <span class="n">SegmentationInferenceConfig</span>
+
+<span class="c1"># Load the default segmentation model</span>
+<span class="n">model</span> <span class="o">=</span> <span class="n">SegmentationTaskModel</span><span class="o">.</span><span class="n">load_model</span><span class="p">()</span>
+
+<span class="n">im</span> <span class="o">=</span> <span class="n">Image</span><span class="o">.</span><span class="n">open</span><span class="p">(</span><span class="s1">'image.png'</span><span class="p">)</span>
+
+<span class="n">config</span> <span class="o">=</span> <span class="n">SegmentationInferenceConfig</span><span class="p">()</span>
+
+<span class="n">segmentation</span> <span class="o">=</span> <span class="n">model</span><span class="o">.</span><span class="n">predict</span><span class="p">(</span><span class="n">im</span><span class="p">,</span> <span class="n">config</span><span class="p">)</span>
+
+<span class="k">for</span> <span class="n">line</span> <span class="ow">in</span> <span class="n">segmentation</span><span class="o">.</span><span class="n">lines</span><span class="p">:</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">line</span><span class="o">.</span><span class="n">baseline</span><span class="p">)</span>
+</pre></div>
+</div>
+</section>
+<section id="recognition">
+<h3>Recognition<a class="headerlink" href="#recognition" title="Link to this heading">¶</a></h3>
+<p>To recognize the text in an image, you can use the
+<a class="reference internal" href="../api/reference.html#kraken.tasks.RecognitionTaskModel" title="kraken.tasks.RecognitionTaskModel"><code class="xref py py-class docutils literal notranslate"><span class="pre">RecognitionTaskModel</span></code></a> class. This class takes a
+<a class="reference internal" href="../api/reference.html#kraken.containers.Segmentation" title="kraken.containers.Segmentation"><code class="xref py py-class docutils literal notranslate"><span class="pre">Segmentation</span></code></a> object, a PIL image, and a
+configuration as inputs and returns an iterator of <cite>ocr_record</cite> objects.</p>
+<p>Similar to segmentation, the returned records can be of two types:</p>
+<ul class="simple">
+<li><p><a class="reference internal" href="../api/reference.html#kraken.containers.BaselineOCRRecord" title="kraken.containers.BaselineOCRRecord"><code class="xref py py-class docutils literal notranslate"><span class="pre">BaselineOCRRecord</span></code></a> gor baseline-based recognition.</p></li>
+<li><p><a class="reference internal" href="../api/reference.html#kraken.containers.BBoxOCRRecord" title="kraken.containers.BBoxOCRRecord"><code class="xref py py-class docutils literal notranslate"><span class="pre">BBoxOCRRecord</span></code></a> for bounding box-based recognition.</p></li>
+</ul>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">PIL</span><span class="w"> </span><span class="kn">import</span> <span class="n">Image</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">kraken.tasks</span><span class="w"> </span><span class="kn">import</span> <span class="n">RecognitionTaskModel</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">kraken.configs</span><span class="w"> </span><span class="kn">import</span> <span class="n">RecognitionInferenceConfig</span>
+
+<span class="c1"># Load a recognition model</span>
+<span class="n">model</span> <span class="o">=</span> <span class="n">RecognitionTaskModel</span><span class="o">.</span><span class="n">load_model</span><span class="p">(</span><span class="s1">'model.safetensors'</span><span class="p">)</span>
+
+<span class="n">im</span> <span class="o">=</span> <span class="n">Image</span><span class="o">.</span><span class="n">ope</span><span class="p">(</span><span class="s1">'image.png'</span><span class="p">)</span>
+
+<span class="n">config</span> <span class="o">=</span> <span class="n">RecognitionInferenceConfig</span><span class="p">()</span>
+
+<span class="c1"># segmentation is a Segmentation object created by loading an XML file o</span>
+<span class="c1"># running segmentation manually.</span>
+<span class="k">for</span> <span class="n">record</span> <span class="ow">in</span> <span class="n">model</span><span class="o">.</span><span class="n">predict</span><span class="p">(</span><span class="n">im</span><span class="p">,</span> <span class="n">segmentation</span><span class="p">,</span> <span class="n">config</span><span class="p">):</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">record</span><span class="o">.</span><span class="n">prediction</span><span class="p">)</span>
+</pre></div>
+</div>
+</section>
+<section id="forced-alignment">
+<h3>Forced Alignment<a class="headerlink" href="#forced-alignment" title="Link to this heading">¶</a></h3>
+<p>Forced alignment is the process of aligning a given transcription to the output of a text recognition model, producing approximate character locations. This is a specialized operation outside a normal ATR workflow and can be used, e.g., to produce word bounding boxes for a known good transcription.</p>
+<p>You can use the <a class="reference internal" href="../api/reference.html#kraken.tasks.ForcedAlignmentTaskModel" title="kraken.tasks.ForcedAlignmentTaskModel"><code class="xref py py-class docutils literal notranslate"><span class="pre">ForcedAlignmentTaskModel</span></code></a> class to perform forced alignment:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">PIL</span><span class="w"> </span><span class="kn">import</span> <span class="n">Image</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">kraken.tasks</span><span class="w"> </span><span class="kn">import</span> <span class="n">ForcedAlignmentTaskModel</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">kraken.containers</span><span class="w"> </span><span class="kn">import</span> <span class="n">Segmentation</span><span class="p">,</span> <span class="n">BaselineLine</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">kraken.configs</span><span class="w"> </span><span class="kn">import</span> <span class="n">RecognitionInferenceConfig</span>
+
+<span class="c1"># `model.safetensor` is a recognition model</span>
+<span class="n">model</span> <span class="o">=</span> <span class="n">ForcedAlignmentTaskModel</span><span class="o">.</span><span class="n">load_model</span><span class="p">(</span><span class="s1">'model.safetensor'</span><span class="p">)</span>
+<span class="n">im</span> <span class="o">=</span> <span class="n">Image</span><span class="o">.</span><span class="n">open</span><span class="p">(</span><span class="s1">'image.png'</span><span class="p">)</span>
+<span class="n">line</span> <span class="o">=</span> <span class="n">BaselineLine</span><span class="p">(</span><span class="n">baseline</span><span class="o">=</span><span class="p">[(</span><span class="mi">0</span><span class="p">,</span><span class="mi">0</span><span class="p">),</span> <span class="p">(</span><span class="mi">100</span><span class="p">,</span><span class="mi">0</span><span class="p">)],</span> <span class="n">boundary</span><span class="o">=</span><span class="p">[(</span><span class="mi">0</span><span class="p">,</span><span class="o">-</span><span class="mi">10</span><span class="p">),</span> <span class="p">(</span><span class="mi">100</span><span class="p">,</span><span class="o">-</span><span class="mi">10</span><span class="p">),</span> <span class="p">(</span><span class="mi">100</span><span class="p">,</span><span class="mi">10</span><span class="p">),</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span><span class="mi">10</span><span class="p">)],</span> <span class="n">text</span><span class="o">=</span><span class="s1">'Hello World'</span><span class="p">)</span>
+<span class="n">segmentation</span> <span class="o">=</span> <span class="n">Segmentation</span><span class="p">(</span><span class="n">lines</span><span class="o">=</span><span class="p">[</span><span class="n">line</span><span class="p">])</span>
+<span class="n">config</span> <span class="o">=</span> <span class="n">RecognitionInferenceConfig</span><span class="p">()</span>
+
+<span class="n">aligned_segmentation</span> <span class="o">=</span> <span class="n">model</span><span class="o">.</span><span class="n">predict</span><span class="p">(</span><span class="n">im</span><span class="p">,</span> <span class="n">segmentation</span><span class="p">,</span> <span class="n">config</span><span class="p">)</span>
+<span class="n">record</span> <span class="o">=</span> <span class="n">aligned_segmentation</span><span class="o">.</span><span class="n">lines</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">record</span><span class="o">.</span><span class="n">prediction</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">record</span><span class="o">.</span><span class="n">cuts</span><span class="p">)</span>
+</pre></div>
+</div>
+</section>
+<section id="parsing-xml">
+<h3>Parsing XML<a class="headerlink" href="#parsing-xml" title="Link to this heading">¶</a></h3>
+<p>kraken can parse ALTO and PageXML files into <a class="reference internal" href="../api/reference.html#kraken.containers.Segmentation" title="kraken.containers.Segmentation"><code class="xref py py-class docutils literal notranslate"><span class="pre">Segmentation</span></code></a> objects. This is useful for loading ground truth data or the results of other OCR engines. The <a class="reference internal" href="../api/reference.html#kraken.lib.xml.XMLPage" title="kraken.lib.xml.XMLPage"><code class="xref py py-class docutils literal notranslate"><span class="pre">XMLPage</span></code></a> class handles this.</p>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p>The parser has been refactored in kraken 7.0 with changes to reading order parsing and robustness improvements. In particular, if the XML dimension field is invalid, kraken falls back to reading the source image to determine dimensions.</p>
+</div>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">kraken.lib.xml</span><span class="w"> </span><span class="kn">import</span> <span class="n">XMLPage</span>
+
+<span class="n">xml_page</span> <span class="o">=</span> <span class="n">XMLPage</span><span class="p">(</span><span class="s1">'input.xml'</span><span class="p">)</span>
+<span class="n">segmentation</span> <span class="o">=</span> <span class="n">xml_page</span><span class="o">.</span><span class="n">to_container</span><span class="p">()</span>
+</pre></div>
+</div>
+</section>
+<section id="serialization">
+<h3>Serialization<a class="headerlink" href="#serialization" title="Link to this heading">¶</a></h3>
+<p>After segmentation and recognition, you can serialize the results into various formats, such as ALTO or PageXML, with the <code class="xref py py-func docutils literal notranslate"><span class="pre">kraken.serialization.serialize()</span></code> function.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">kraken.serialization</span><span class="w"> </span><span class="kn">import</span> <span class="n">serialize</span>
+
+<span class="c1"># Assume `segmentation` is a Segmentation object from a previous step</span>
+<span class="c1"># and `im` is the PIL image object.</span>
+
+<span class="c1"># Serialize to ALTO</span>
+<span class="n">alto_xml</span> <span class="o">=</span> <span class="n">serialize</span><span class="p">(</span><span class="n">segmentation</span><span class="p">,</span> <span class="n">image_size</span><span class="o">=</span><span class="n">im</span><span class="o">.</span><span class="n">size</span><span class="p">,</span> <span class="n">template</span><span class="o">=</span><span class="s1">'alto'</span><span class="p">)</span>
+
+<span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="s1">'output.alto.xml'</span><span class="p">,</span> <span class="s1">'w'</span><span class="p">)</span> <span class="k">as</span> <span class="n">f</span><span class="p">:</span>
+    <span class="n">f</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="n">alto_xml</span><span class="p">)</span>
+
+<span class="c1"># Serialize to PageXML</span>
+<span class="n">page_xml</span> <span class="o">=</span> <span class="n">serialize</span><span class="p">(</span><span class="n">segmentation</span><span class="p">,</span> <span class="n">image_size</span><span class="o">=</span><span class="n">im</span><span class="o">.</span><span class="n">size</span><span class="p">,</span> <span class="n">template</span><span class="o">=</span><span class="s1">'page'</span><span class="p">)</span>
+
+<span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="s1">'output.page.xml'</span><span class="p">,</span> <span class="s1">'w'</span><span class="p">)</span> <span class="k">as</span> <span class="n">f</span><span class="p">:</span>
+    <span class="n">f</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="n">page_xml</span><span class="p">)</span>
+</pre></div>
+</div>
+</section>
+</section>
+<section id="plugin-system">
+<span id="plugins"></span><h2>Plugin System<a class="headerlink" href="#plugin-system" title="Link to this heading">¶</a></h2>
+<p>kraken can integrate new machine learning models through a plugin system. A
+plugin is a normal python package. Its <a class="reference external" href="https://packaging.python.org/en/latest/specifications/entry-points">entry points</a>,
+declared in <code class="docutils literal notranslate"><span class="pre">pyproject.toml</span></code> or <code class="docutils literal notranslate"><span class="pre">setup.cfg</span></code>, tell kraken which classes to
+import for model loading, training, and configuration.</p>
+<section id="entry-point-groups">
+<h3>Entry Point Groups<a class="headerlink" href="#entry-point-groups" title="Link to this heading">¶</a></h3>
+<p>Only <code class="docutils literal notranslate"><span class="pre">kraken.models</span></code> is required for a plugin whose model is loaded from safetensors for inference.
+The remaining groups are used by the optional extensions below.</p>
+<table class="docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p>Entry point group</p></th>
+<th class="head"></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">kraken.models</span></code></p></td>
+<td><p>Enables loading a model from safetensors weights files.
+The entry point key is the model’s Python class name.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">kraken.lightning_modules</span></code></p></td>
+<td><p>Used to identify the trainer that can load a checkpoint for conversion or continued training.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">kraken.archs.recognition</span></code></p></td>
+<td><p>Used to select a recognition trainer in <code class="docutils literal notranslate"><span class="pre">ketos</span> <span class="pre">train</span></code> and <code class="docutils literal notranslate"><span class="pre">ketos</span> <span class="pre">test</span></code>.
+The entry point key is the architecture name used with <code class="docutils literal notranslate"><span class="pre">--arch</span></code>.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">kraken.archs.segmentation</span></code></p></td>
+<td><p>Used to select a segmentation trainer in <code class="docutils literal notranslate"><span class="pre">ketos</span> <span class="pre">segtrain</span></code>.
+The entry point key is the architecture name used with <code class="docutils literal notranslate"><span class="pre">--arch</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">kraken.configs</span></code></p></td>
+<td><p>Makes custom inference configs discoverable by <code class="docutils literal notranslate"><span class="pre">kraken</span> <span class="pre">options</span></code> and lets kraken load training and data configs stored in checkpoints.</p></td>
+</tr>
+</tbody>
+</table>
+</section>
+<section id="minimal-recognition-plugin">
+<h3>Minimal Recognition Plugin<a class="headerlink" href="#minimal-recognition-plugin" title="Link to this heading">¶</a></h3>
+<p>This minimal plugin implements the recognition model interface and registers the model class for loading by <code class="docutils literal notranslate"><span class="pre">kraken</span> <span class="pre">ocr</span></code>.
+The package contains the model implementation and the package metadata.</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre><span></span>example-ocr/
+    example_ocr/
+        __init__.py
+    pyproject.toml
+</pre></div>
+</div>
+<p>Recognition models inherit from <a class="reference internal" href="../api/reference.html#kraken.models.base.RecognitionBaseModel" title="kraken.models.base.RecognitionBaseModel"><code class="xref py py-class docutils literal notranslate"><span class="pre">RecognitionBaseModel</span></code></a>.
+In <code class="docutils literal notranslate"><span class="pre">example_ocr/__init__.py</span></code>, <code class="docutils literal notranslate"><span class="pre">ExampleRecognizer</span></code> also inherits from <code class="docutils literal notranslate"><span class="pre">torch.nn.Module</span></code> for PyTorch state handling.
+Plugins can use another library for model computation and wrap it in a PyTorch module for safetensors loading.</p>
+<p>These attributes describe how kraken loads and runs the model.</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">model_type</span></code> must include <code class="docutils literal notranslate"><span class="pre">'recognition'</span></code> so the model can be selected for OCR.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">_kraken_min_version</span></code> specifies the oldest kraken version that can load the model.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">seg_type</span></code> can be set to <code class="docutils literal notranslate"><span class="pre">'bbox'</span></code> or <code class="docutils literal notranslate"><span class="pre">'baselines'</span></code> when the model expects a particular type of line segmentation.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">user_metadata</span></code> holds any JSON-serializable constructor arguments needed to rebuild the model before its weights are loaded.</p></li>
+</ul>
+<p>Kraken calls <a class="reference internal" href="../api/reference.html#kraken.models.base.BaseModel.prepare_for_inference" title="kraken.models.base.BaseModel.prepare_for_inference"><code class="xref py py-meth docutils literal notranslate"><span class="pre">prepare_for_inference(config)</span></code></a> to apply the inference settings.
+It then calls <a class="reference internal" href="../api/reference.html#kraken.models.base.RecognitionBaseModel.predict" title="kraken.models.base.RecognitionBaseModel.predict"><code class="xref py py-meth docutils literal notranslate"><span class="pre">predict(im,</span> <span class="pre">segmentation)</span></code></a> with a PIL image and a <a class="reference internal" href="../api/reference.html#kraken.containers.Segmentation" title="kraken.containers.Segmentation"><code class="xref py py-class docutils literal notranslate"><span class="pre">Segmentation</span></code></a>.
+The recognizer yields one OCR record per input line, a <a class="reference internal" href="../api/reference.html#kraken.containers.BBoxOCRRecord" title="kraken.containers.BBoxOCRRecord"><code class="xref py py-class docutils literal notranslate"><span class="pre">BBoxOCRRecord</span></code></a> for this example.</p>
+<p>For segmentation, <a class="reference internal" href="../api/reference.html#module-kraken.models.base" title="kraken.models.base"><code class="xref py py-mod docutils literal notranslate"><span class="pre">kraken.models.base</span></code></a> provides <a class="reference internal" href="../api/reference.html#kraken.models.base.SegmentationBaseModel" title="kraken.models.base.SegmentationBaseModel"><code class="xref py py-class docutils literal notranslate"><span class="pre">SegmentationBaseModel</span></code></a>, whose <code class="docutils literal notranslate"><span class="pre">predict(im)</span></code> method returns a <a class="reference internal" href="../api/reference.html#kraken.containers.Segmentation" title="kraken.containers.Segmentation"><code class="xref py py-class docutils literal notranslate"><span class="pre">Segmentation</span></code></a>.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">nn</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">kraken.containers</span><span class="w"> </span><span class="kn">import</span> <span class="n">BBoxOCRRecord</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">kraken.models.base</span><span class="w"> </span><span class="kn">import</span> <span class="n">RecognitionBaseModel</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">ExampleRecognizer</span><span class="p">(</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">,</span> <span class="n">RecognitionBaseModel</span><span class="p">):</span>
+    <span class="n">_kraken_min_version</span> <span class="o">=</span> <span class="s1">'7.1.0'</span>
+    <span class="n">model_type</span> <span class="o">=</span> <span class="p">[</span><span class="s1">'recognition'</span><span class="p">]</span>
+    <span class="n">seg_type</span> <span class="o">=</span> <span class="s1">'bbox'</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">character</span><span class="o">=</span><span class="s1">'x'</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">):</span>
+        <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">user_metadata</span> <span class="o">=</span> <span class="p">{</span><span class="s1">'character'</span><span class="p">:</span> <span class="n">character</span><span class="p">}</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">prepare_for_inference</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">config</span><span class="p">):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">eval</span><span class="p">()</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">predict</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">im</span><span class="p">,</span> <span class="n">segmentation</span><span class="p">):</span>
+        <span class="k">for</span> <span class="n">line</span> <span class="ow">in</span> <span class="n">segmentation</span><span class="o">.</span><span class="n">lines</span><span class="p">:</span>
+            <span class="n">x0</span><span class="p">,</span> <span class="n">y0</span><span class="p">,</span> <span class="n">x1</span><span class="p">,</span> <span class="n">y1</span> <span class="o">=</span> <span class="n">line</span><span class="o">.</span><span class="n">bbox</span>
+            <span class="n">cut</span> <span class="o">=</span> <span class="p">((</span><span class="n">x0</span><span class="p">,</span> <span class="n">y0</span><span class="p">),</span> <span class="p">(</span><span class="n">x1</span><span class="p">,</span> <span class="n">y0</span><span class="p">),</span> <span class="p">(</span><span class="n">x1</span><span class="p">,</span> <span class="n">y1</span><span class="p">),</span> <span class="p">(</span><span class="n">x0</span><span class="p">,</span> <span class="n">y1</span><span class="p">))</span>
+            <span class="k">yield</span> <span class="n">BBoxOCRRecord</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">user_metadata</span><span class="p">[</span><span class="s1">'character'</span><span class="p">],</span> <span class="p">[</span><span class="n">cut</span><span class="p">],</span> <span class="p">[</span><span class="mf">1.0</span><span class="p">],</span> <span class="n">line</span><span class="p">)</span>
+</pre></div>
+</div>
+<p>Register <code class="docutils literal notranslate"><span class="pre">ExampleRecognizer</span></code> under <code class="docutils literal notranslate"><span class="pre">kraken.models</span></code> in <code class="docutils literal notranslate"><span class="pre">pyproject.toml</span></code>.
+Kraken stores the class name in the weights file and uses it as the entry point key when loading the model.
+The key must be unique among installed <code class="docutils literal notranslate"><span class="pre">kraken.models</span></code> entries.</p>
+<div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="k">[build-system]</span>
+<span class="n">requires</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"hatchling"</span><span class="p">]</span>
+<span class="n">build-backend</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"hatchling.build"</span>
+
+<span class="k">[project]</span>
+<span class="n">name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"example-ocr"</span>
+<span class="n">version</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"0.1.0"</span>
+<span class="n">dependencies</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"kraken&gt;=7.1"</span><span class="p">]</span>
+
+<span class="k">[project.entry-points.</span><span class="s2">"kraken.models"</span><span class="k">]</span>
+<span class="n">ExampleRecognizer</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"example_ocr:ExampleRecognizer"</span>
+</pre></div>
+</div>
+<section id="running-the-example">
+<h4>Running the Example<a class="headerlink" href="#running-the-example" title="Link to this heading">¶</a></h4>
+<p>PyTorch models that implement <a class="reference internal" href="../api/reference.html#kraken.models.base.BaseModel" title="kraken.models.base.BaseModel"><code class="xref py py-class docutils literal notranslate"><span class="pre">BaseModel</span></code></a> can be exported to safetensors with <a class="reference internal" href="../api/reference.html#kraken.models.write_safetensors" title="kraken.models.write_safetensors"><code class="xref py py-func docutils literal notranslate"><span class="pre">write_safetensors()</span></code></a>, including models trained outside ketos.
+The loader uses the registered class and the saved <code class="docutils literal notranslate"><span class="pre">user_metadata</span></code> to reconstruct the model and restore its state.</p>
+<p>After installing the package with <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">pip</span> <span class="pre">install</span> <span class="pre">.</span></code>, the example weights file can be created as follows.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">example_ocr</span><span class="w"> </span><span class="kn">import</span> <span class="n">ExampleRecognizer</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">kraken.models</span><span class="w"> </span><span class="kn">import</span> <span class="n">write_safetensors</span>
+
+<span class="n">write_safetensors</span><span class="p">([</span><span class="n">ExampleRecognizer</span><span class="p">()],</span> <span class="s1">'example.safetensors'</span><span class="p">)</span>
+</pre></div>
+</div>
+<p>When the weights file is passed to <code class="docutils literal notranslate"><span class="pre">kraken</span> <span class="pre">ocr</span></code>, the installed model class is picked up automatically.
+The following command treats <code class="docutils literal notranslate"><span class="pre">line.png</span></code> as a single line and writes the example prediction <code class="docutils literal notranslate"><span class="pre">x</span></code> to <code class="docutils literal notranslate"><span class="pre">out.txt</span></code>.</p>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>kraken<span class="w"> </span>-i<span class="w"> </span>line.png<span class="w"> </span>out.txt<span class="w"> </span>ocr<span class="w"> </span>--no-segmentation<span class="w"> </span>-m<span class="w"> </span>example.safetensors
+</pre></div>
+</div>
+</section>
+</section>
+<section id="optional-extensions">
+<h3>Optional Extensions<a class="headerlink" href="#optional-extensions" title="Link to this heading">¶</a></h3>
+<section id="model-specific-inference-options">
+<span id="plugin-inference-options"></span><h4>Model-Specific Inference Options<a class="headerlink" href="#model-specific-inference-options" title="Link to this heading">¶</a></h4>
+<p>Model-specific settings such as a detection threshold or language hint are declared in a subclass of <a class="reference internal" href="../api/reference.html#kraken.configs.RecognitionInferenceConfig" title="kraken.configs.RecognitionInferenceConfig"><code class="xref py py-class docutils literal notranslate"><span class="pre">RecognitionInferenceConfig</span></code></a> or <a class="reference internal" href="../api/reference.html#kraken.configs.SegmentationInferenceConfig" title="kraken.configs.SegmentationInferenceConfig"><code class="xref py py-class docutils literal notranslate"><span class="pre">SegmentationInferenceConfig</span></code></a>.
+Models using the standard settings can leave <code class="docutils literal notranslate"><span class="pre">inference_config_cls</span></code> at its default, <code class="docutils literal notranslate"><span class="pre">None</span></code>.</p>
+<p>The example recognizer adds a <code class="docutils literal notranslate"><span class="pre">confidence</span></code> field in <code class="docutils literal notranslate"><span class="pre">ExampleRecognitionConfig</span></code> and declares that class on the model.
+Give each field a default because kraken discovers the supported options by constructing the config without arguments.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="o">...</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">kraken.configs</span><span class="w"> </span><span class="kn">import</span> <span class="n">RecognitionInferenceConfig</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">ExampleRecognitionConfig</span><span class="p">(</span><span class="n">RecognitionInferenceConfig</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">confidence</span> <span class="o">=</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s1">'confidence'</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">)</span>
+        <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">ExampleRecognizer</span><span class="p">(</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">,</span> <span class="n">RecognitionBaseModel</span><span class="p">):</span>
+    <span class="n">_kraken_min_version</span> <span class="o">=</span> <span class="s1">'7.1.0'</span>
+    <span class="n">model_type</span> <span class="o">=</span> <span class="p">[</span><span class="s1">'recognition'</span><span class="p">]</span>
+    <span class="n">seg_type</span> <span class="o">=</span> <span class="s1">'bbox'</span>
+
+    <span class="n">inference_config_cls</span> <span class="o">=</span> <span class="n">ExampleRecognitionConfig</span>
+<span class="o">...</span>
+</pre></div>
+</div>
+<p>Kraken passes the model’s config to <code class="docutils literal notranslate"><span class="pre">prepare_for_inference()</span></code>.
+Read <code class="docutils literal notranslate"><span class="pre">config.confidence</span></code> there and use the value in the OCR record in place of the fixed <code class="docutils literal notranslate"><span class="pre">1.0</span></code>.
+Users can change it with <code class="docutils literal notranslate"><span class="pre">kraken</span> <span class="pre">ocr</span> <span class="pre">-O</span> <span class="pre">confidence=0.5</span></code> or with <code class="docutils literal notranslate"><span class="pre">extra_options={'confidence':</span> <span class="pre">0.5}</span></code> on the API config (see <a class="reference internal" href="inference.html#model-specific-options"><span class="std std-ref">Model-Specific Options</span></a>).</p>
+<p>To make the config discoverable by <code class="docutils literal notranslate"><span class="pre">kraken</span> <span class="pre">options</span></code> without a model file, add an optional entry under <code class="docutils literal notranslate"><span class="pre">kraken.configs</span></code>.</p>
+<div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="k">[project.entry-points.</span><span class="s2">"kraken.configs"</span><span class="k">]</span>
+<span class="n">ExampleRecognitionConfig</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"example_ocr:ExampleRecognitionConfig"</span>
+</pre></div>
+</div>
+</section>
+<section id="training-with-existing-ketos-commands">
+<span id="plugin-training"></span><h4>Training with Existing ketos Commands<a class="headerlink" href="#training-with-existing-ketos-commands" title="Link to this heading">¶</a></h4>
+<p>ketos handles training, saving checkpoints, and exporting the best model.
+A plugin can reuse that workflow by supplying a <a class="reference internal" href="../api/reference.html#kraken.train.base.KrakenTrainerModule" title="kraken.train.base.KrakenTrainerModule"><code class="xref py py-class docutils literal notranslate"><span class="pre">KrakenTrainerModule</span></code></a> subclass, a model, a data module, and their config classes.
+The trainer base class extends <a class="reference external" href="https://lightning.ai/docs/pytorch/stable/core-api/lightning_module">LightningModule</a>, whose guide explains the training, validation, and test hooks.</p>
+<p>Trainers need to be registered as entry points in <code class="docutils literal notranslate"><span class="pre">kraken.archs.recognition</span></code>
+for <code class="docutils literal notranslate"><span class="pre">ketos</span> <span class="pre">train</span></code> and <code class="docutils literal notranslate"><span class="pre">ketos</span> <span class="pre">test</span></code> or <code class="docutils literal notranslate"><span class="pre">kraken.archs.segmentation</span></code> for
+<code class="docutils literal notranslate"><span class="pre">ketos</span> <span class="pre">segtrain</span></code>. Segmentation testing is specific to the BLLA segmenter
+right now.</p>
+<p>The <code class="docutils literal notranslate"><span class="pre">line-ocr</span></code> scaffolds show how to connect a PyTorch model, <code class="docutils literal notranslate"><span class="pre">LineOCRModel</span></code>, to a dataset, <code class="docutils literal notranslate"><span class="pre">LineDataset</span></code>, and supply the model’s loss and decoding logic.</p>
+<section id="training-and-data-configs">
+<h5>Training and Data Configs<a class="headerlink" href="#training-and-data-configs" title="Link to this heading">¶</a></h5>
+<p>ketos uses separate configs for the trainer and its data module.
+For recognition, subclass <a class="reference internal" href="../api/reference.html#kraken.configs.TrainingConfig" title="kraken.configs.TrainingConfig"><code class="xref py py-class docutils literal notranslate"><span class="pre">TrainingConfig</span></code></a> and <a class="reference internal" href="../api/reference.html#kraken.configs.RecognitionTrainingDataConfig" title="kraken.configs.RecognitionTrainingDataConfig"><code class="xref py py-class docutils literal notranslate"><span class="pre">RecognitionTrainingDataConfig</span></code></a>, respectively.
+For segmentation, use <a class="reference internal" href="../api/reference.html#kraken.configs.SegmentationTrainingDataConfig" title="kraken.configs.SegmentationTrainingDataConfig"><code class="xref py py-class docutils literal notranslate"><span class="pre">SegmentationTrainingDataConfig</span></code></a> as the data config base.</p>
+<p><code class="docutils literal notranslate"><span class="pre">line-ocr</span></code> adds <code class="docutils literal notranslate"><span class="pre">ctc_weight</span></code> to the trainer config and <code class="docutils literal notranslate"><span class="pre">max_line_width</span></code> to the data config.
+The base classes in <a class="reference internal" href="../api/reference.html#module-kraken.configs" title="kraken.configs"><code class="xref py py-mod docutils literal notranslate"><span class="pre">kraken.configs</span></code></a> supply shared fields such as <code class="docutils literal notranslate"><span class="pre">lrate</span></code>, <code class="docutils literal notranslate"><span class="pre">batch_size</span></code>, and the input file lists.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">kraken.configs</span><span class="w"> </span><span class="kn">import</span> <span class="n">RecognitionTrainingDataConfig</span><span class="p">,</span> <span class="n">TrainingConfig</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">LineOCRTrainingConfig</span><span class="p">(</span><span class="n">TrainingConfig</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">ctc_weight</span> <span class="o">=</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s1">'ctc_weight'</span><span class="p">,</span> <span class="mf">0.3</span><span class="p">)</span>
+        <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">LineOCRDataConfig</span><span class="p">(</span><span class="n">RecognitionTrainingDataConfig</span><span class="p">):</span>
+    <span class="n">bidi_reordering</span> <span class="o">=</span> <span class="kc">False</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">max_line_width</span> <span class="o">=</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s1">'max_line_width'</span><span class="p">,</span> <span class="mi">2048</span><span class="p">)</span>
+        <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+</pre></div>
+</div>
+<p>ketos discovers custom options on instances constructed without arguments, so each option needs a default and an instance attribute.</p>
+</section>
+<section id="datasets-and-data-loaders">
+<h5>Datasets and Data Loaders<a class="headerlink" href="#datasets-and-data-loaders" title="Link to this heading">¶</a></h5>
+<p>ketos expands file arguments and manifests into the data config’s <code class="docutils literal notranslate"><span class="pre">training_data</span></code>, <code class="docutils literal notranslate"><span class="pre">evaluation_data</span></code>, and <code class="docutils literal notranslate"><span class="pre">test_data</span></code> lists.
+The <a class="reference external" href="https://lightning.ai/docs/pytorch/stable/reference/data/datamodule">LightningDataModule</a> uses those paths to build datasets and provide batches to the trainer.
+In this example, the plugin supplies a PyTorch dataset called <code class="docutils literal notranslate"><span class="pre">LineDataset</span></code> to read the files.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">lightning</span><span class="w"> </span><span class="kn">import</span> <span class="n">LightningDataModule</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">torch.utils.data</span><span class="w"> </span><span class="kn">import</span> <span class="n">DataLoader</span><span class="p">,</span> <span class="n">random_split</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">.dataset</span><span class="w"> </span><span class="kn">import</span> <span class="n">LineDataset</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">LineOCRDataModule</span><span class="p">(</span><span class="n">LightningDataModule</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">data_config</span><span class="p">):</span>
+        <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">save_hyperparameters</span><span class="p">()</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">setup</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">stage</span><span class="p">):</span>
+        <span class="n">config</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">hparams</span><span class="o">.</span><span class="n">data_config</span>
+        <span class="k">if</span> <span class="n">stage</span> <span class="o">==</span> <span class="s1">'fit'</span><span class="p">:</span>
+            <span class="n">train_set</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_dataset</span><span class="p">(</span><span class="n">config</span><span class="o">.</span><span class="n">training_data</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">config</span><span class="o">.</span><span class="n">evaluation_data</span><span class="p">:</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">train_set</span> <span class="o">=</span> <span class="n">train_set</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">val_set</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_dataset</span><span class="p">(</span><span class="n">config</span><span class="o">.</span><span class="n">evaluation_data</span><span class="p">)</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">train_set</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">val_set</span> <span class="o">=</span> <span class="n">random_split</span><span class="p">(</span>
+                    <span class="n">train_set</span><span class="p">,</span> <span class="p">[</span><span class="n">config</span><span class="o">.</span><span class="n">partition</span><span class="p">,</span> <span class="mi">1</span> <span class="o">-</span> <span class="n">config</span><span class="o">.</span><span class="n">partition</span><span class="p">]</span>
+                <span class="p">)</span>
+        <span class="k">elif</span> <span class="n">stage</span> <span class="o">==</span> <span class="s1">'test'</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">test_set</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_dataset</span><span class="p">(</span><span class="n">config</span><span class="o">.</span><span class="n">test_data</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_dataset</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">paths</span><span class="p">):</span>
+        <span class="n">config</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">hparams</span><span class="o">.</span><span class="n">data_config</span>
+        <span class="k">return</span> <span class="n">LineDataset</span><span class="p">(</span><span class="n">paths</span><span class="p">,</span> <span class="n">max_line_width</span><span class="o">=</span><span class="n">config</span><span class="o">.</span><span class="n">max_line_width</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_loader</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">dataset</span><span class="p">,</span> <span class="n">shuffle</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
+        <span class="n">config</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">hparams</span><span class="o">.</span><span class="n">data_config</span>
+        <span class="k">return</span> <span class="n">DataLoader</span><span class="p">(</span><span class="n">dataset</span><span class="p">,</span> <span class="n">batch_size</span><span class="o">=</span><span class="n">config</span><span class="o">.</span><span class="n">batch_size</span><span class="p">,</span> <span class="n">shuffle</span><span class="o">=</span><span class="n">shuffle</span><span class="p">,</span>
+                          <span class="n">num_workers</span><span class="o">=</span><span class="n">config</span><span class="o">.</span><span class="n">num_workers</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">train_dataloader</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_loader</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">train_set</span><span class="p">,</span> <span class="n">shuffle</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">val_dataloader</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_loader</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">val_set</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">test_dataloader</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_loader</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">test_set</span><span class="p">)</span>
+</pre></div>
+</div>
+</section>
+<section id="trainer-and-checkpoints">
+<h5>Trainer and Checkpoints<a class="headerlink" href="#trainer-and-checkpoints" title="Link to this heading">¶</a></h5>
+<p>The <a class="reference internal" href="../api/reference.html#kraken.train.base.KrakenTrainerModule" title="kraken.train.base.KrakenTrainerModule"><code class="xref py py-class docutils literal notranslate"><span class="pre">KrakenTrainerModule</span></code></a> subclass declares its task, the architecture name registered under <code class="docutils literal notranslate"><span class="pre">kraken.archs.&lt;task&gt;</span></code>, and the model, config, and data module classes used for training.
+Its constructor takes <code class="docutils literal notranslate"><span class="pre">config</span></code> and an optional <code class="docutils literal notranslate"><span class="pre">model</span></code> instance.
+Save <code class="docutils literal notranslate"><span class="pre">config</span></code> with <code class="docutils literal notranslate"><span class="pre">save_hyperparameters()</span></code> so the base class can store it in the checkpoint.</p>
+<p>When loading a weights file, the base class finds an instance of <code class="docutils literal notranslate"><span class="pre">_model_class</span></code> and passes it to the constructor as <code class="docutils literal notranslate"><span class="pre">model</span></code>.
+Store the model as <code class="docutils literal notranslate"><span class="pre">self.net</span></code> so ketos can export it after training.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># line_ocr/training.py</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">torch.optim</span><span class="w"> </span><span class="kn">import</span> <span class="n">AdamW</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">kraken.train.base</span><span class="w"> </span><span class="kn">import</span> <span class="n">KrakenTrainerModule</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">.configs</span><span class="w"> </span><span class="kn">import</span> <span class="n">LineOCRDataConfig</span><span class="p">,</span> <span class="n">LineOCRTrainingConfig</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.data</span><span class="w"> </span><span class="kn">import</span> <span class="n">LineOCRDataModule</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.model</span><span class="w"> </span><span class="kn">import</span> <span class="n">LineOCRModel</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">LineOCRTrainer</span><span class="p">(</span><span class="n">KrakenTrainerModule</span><span class="p">):</span>
+    <span class="n">_task</span> <span class="o">=</span> <span class="s1">'recognition'</span>
+    <span class="n">_arch</span> <span class="o">=</span> <span class="s1">'line-ocr'</span>
+    <span class="n">_model_class</span> <span class="o">=</span> <span class="n">LineOCRModel</span>
+    <span class="n">_config_class</span> <span class="o">=</span> <span class="n">LineOCRTrainingConfig</span>
+    <span class="n">_data_config_class</span> <span class="o">=</span> <span class="n">LineOCRDataConfig</span>
+    <span class="n">_data_module_class</span> <span class="o">=</span> <span class="n">LineOCRDataModule</span>
+    <span class="n">_monitor</span> <span class="o">=</span> <span class="s1">'val_metric'</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">config</span><span class="p">,</span> <span class="n">model</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+        <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">save_hyperparameters</span><span class="p">(</span><span class="n">ignore</span><span class="o">=</span><span class="p">[</span><span class="s1">'model'</span><span class="p">])</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">net</span> <span class="o">=</span> <span class="n">model</span> <span class="k">if</span> <span class="n">model</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">LineOCRModel</span><span class="p">()</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">training_step</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">batch</span><span class="p">,</span> <span class="n">batch_idx</span><span class="p">):</span>
+        <span class="n">sequence_loss</span><span class="p">,</span> <span class="n">ctc_loss</span> <span class="o">=</span> <span class="o">...</span>
+        <span class="k">return</span> <span class="n">sequence_loss</span> <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">hparams</span><span class="o">.</span><span class="n">config</span><span class="o">.</span><span class="n">ctc_weight</span> <span class="o">*</span> <span class="n">ctc_loss</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">validation_step</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">batch</span><span class="p">,</span> <span class="n">batch_idx</span><span class="p">):</span>
+        <span class="n">accuracy</span> <span class="o">=</span> <span class="o">...</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">log</span><span class="p">(</span><span class="s1">'val_metric'</span><span class="p">,</span> <span class="n">accuracy</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_save_checkpoint_extras</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">checkpoint</span><span class="p">):</span>
+        <span class="n">checkpoint</span><span class="p">[</span><span class="s1">'model_metadata'</span><span class="p">]</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">net</span><span class="o">.</span><span class="n">user_metadata</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_build_net_from_checkpoint</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">checkpoint</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">LineOCRModel</span><span class="p">(</span><span class="o">**</span><span class="n">checkpoint</span><span class="p">[</span><span class="s1">'model_metadata'</span><span class="p">])</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">test_step</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">batch</span><span class="p">,</span> <span class="n">batch_idx</span><span class="p">):</span>
+        <span class="o">...</span>  <span class="c1"># Accumulate test statistics.</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">on_test_epoch_end</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">test_metrics</span> <span class="o">=</span> <span class="o">...</span>  <span class="c1"># Build a RecognitionTestMetrics instance.</span>
+</pre></div>
+</div>
+<p>During checkpoint loading, <code class="docutils literal notranslate"><span class="pre">_build_net_from_checkpoint()</span></code> reconstructs the model from the metadata written by <code class="docutils literal notranslate"><span class="pre">_save_checkpoint_extras()</span></code> before Lightning restores the weights.</p>
+<p>By setting <code class="docutils literal notranslate"><span class="pre">_monitor</span></code> to the name of a validation metric the trainer logs to, the <a class="reference internal" href="../api/reference.html#kraken.train.base.KrakenTrainerModule" title="kraken.train.base.KrakenTrainerModule"><code class="xref py py-class docutils literal notranslate"><span class="pre">KrakenTrainerModule</span></code></a> picks up which metric to use for early stopping when the <code class="docutils literal notranslate"><span class="pre">quit</span></code> attribute is set to <code class="docutils literal notranslate"><span class="pre">early</span></code> on the configuration object.
+With <code class="docutils literal notranslate"><span class="pre">--quit</span> <span class="pre">early</span></code> the base class then stops training once the metric has not improved by at least <code class="docutils literal notranslate"><span class="pre">--min-delta</span></code> for <code class="docutils literal notranslate"><span class="pre">--lag</span></code> validation runs.
+<code class="docutils literal notranslate"><span class="pre">_monitor_mode</span></code> selects whether higher (<code class="docutils literal notranslate"><span class="pre">'max'</span></code>, the default) or lower (<code class="docutils literal notranslate"><span class="pre">'min'</span></code>) values are better.
+Modules that leave <code class="docutils literal notranslate"><span class="pre">_monitor</span></code> unset do not support early stopping.
+To add other callbacks, override <code class="docutils literal notranslate"><span class="pre">configure_callbacks()</span></code> and extend the list returned by <code class="docutils literal notranslate"><span class="pre">super().configure_callbacks()</span></code>.</p>
+<p>The base class also implements <code class="docutils literal notranslate"><span class="pre">optimizer_step()</span></code> and <code class="docutils literal notranslate"><span class="pre">lr_scheduler_step()</span></code> for the schedules built by <code class="docutils literal notranslate"><span class="pre">kraken.train.utils.configure_optimizer_and_lr_scheduler()</span></code>.
+Trainers that return their own per-step schedulers from <code class="docutils literal notranslate"><span class="pre">configure_optimizers()</span></code> should override both methods.</p>
+<p>For recognition testing, assign a <a class="reference internal" href="../api/reference.html#kraken.train.utils.RecognitionTestMetrics" title="kraken.train.utils.RecognitionTestMetrics"><code class="xref py py-class docutils literal notranslate"><span class="pre">RecognitionTestMetrics</span></code></a> instance to <code class="docutils literal notranslate"><span class="pre">self.test_metrics</span></code> for the ketos report.</p>
+</section>
+<section id="registering-and-running-the-trainer">
+<h5>Registering and Running the Trainer<a class="headerlink" href="#registering-and-running-the-trainer" title="Link to this heading">¶</a></h5>
+<p>The model is registered under <code class="docutils literal notranslate"><span class="pre">kraken.models</span></code> for weights loading, as in the minimal plugin.
+Two entries point to the trainer. The architecture entry allows users to select it with <code class="docutils literal notranslate"><span class="pre">--arch</span> <span class="pre">line-ocr</span></code>, while the checkpoint entry lets ketos find it from the saved training config when reopening a checkpoint.
+Both saved config classes are registered under <code class="docutils literal notranslate"><span class="pre">kraken.configs</span></code> so they can be deserialized.</p>
+<div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="k">[project.entry-points.</span><span class="s2">"kraken.models"</span><span class="k">]</span>
+<span class="n">LineOCRModel</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"line_ocr.model:LineOCRModel"</span>
+
+<span class="k">[project.entry-points.</span><span class="s2">"kraken.lightning_modules"</span><span class="k">]</span>
+<span class="n">LineOCRTrainer</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"line_ocr.training:LineOCRTrainer"</span>
+
+<span class="k">[project.entry-points.</span><span class="s2">"kraken.archs.recognition"</span><span class="k">]</span>
+<span class="n">line-ocr</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"line_ocr.training:LineOCRTrainer"</span>
+
+<span class="k">[project.entry-points.</span><span class="s2">"kraken.configs"</span><span class="k">]</span>
+<span class="n">LineOCRTrainingConfig</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"line_ocr.configs:LineOCRTrainingConfig"</span>
+<span class="n">LineOCRDataConfig</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"line_ocr.configs:LineOCRDataConfig"</span>
+</pre></div>
+</div>
+<p>Supply model-specific settings with <code class="docutils literal notranslate"><span class="pre">-O</span> <span class="pre">key=value</span></code>.</p>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>ketos<span class="w"> </span>train<span class="w"> </span>--arch<span class="w"> </span>line-ocr<span class="w"> </span>-t<span class="w"> </span>train.lst<span class="w"> </span>-e<span class="w"> </span>val.lst<span class="w"> </span>-O<span class="w"> </span><span class="nv">ctc_weight</span><span class="o">=</span><span class="m">0</span>.5<span class="w"> </span>-O<span class="w"> </span><span class="nv">max_line_width</span><span class="o">=</span><span class="m">1536</span>
+</pre></div>
+</div>
+<p>The same settings can be placed under <code class="docutils literal notranslate"><span class="pre">train</span></code> in an experiment file and passed with <code class="docutils literal notranslate"><span class="pre">ketos</span> <span class="pre">--config</span> <span class="pre">experiment.yml</span> <span class="pre">train</span></code>.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">train</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">arch</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">line-ocr</span>
+<span class="w">  </span><span class="nt">training_data</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">train.lst</span><span class="p p-Indicator">]</span>
+<span class="w">  </span><span class="nt">evaluation_data</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">val.lst</span><span class="p p-Indicator">]</span>
+<span class="w">  </span><span class="nt">ctc_weight</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.5</span>
+<span class="w">  </span><span class="nt">max_line_width</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1536</span>
+</pre></div>
+</div>
+</section>
+</section>
+</section>
+</section>
+<section id="low-level-api">
+<h2>Low-Level API<a class="headerlink" href="#low-level-api" title="Link to this heading">¶</a></h2>
+<p>For more fine-grained control, you can use the low-level API in the <code class="xref py py-mod docutils literal notranslate"><span class="pre">kraken.lib</span></code> module. This API provides direct access to the core components of kraken, such as the neural network models and the CTC decoders.</p>
+<p>For more information, please refer to the <a class="reference internal" href="../api/reference.html#api-reference"><span class="std std-ref">API Reference</span></a>.</p>
+</section>
+</section>
+
+
+          </div>
+          
+        </div>
+      </div>
+      <div class="sphinxsidebar" role="navigation" aria-label="Main">
+        <div class="sphinxsidebarwrapper">
+            <p class="logo"><a href="../index.html">
+              <img class="logo" src="../_static/kraken.png" alt="Logo of kraken"/>
+            </a></p>
+  <div>
+    <h3><a href="../index.html">Table of Contents</a></h3>
+    <ul>
+<li><a class="reference internal" href="#">Introduction to the python API</a><ul>
+<li><a class="reference internal" href="#high-level-api">High-Level API</a><ul>
+<li><a class="reference internal" href="#segmentation">Segmentation</a></li>
+<li><a class="reference internal" href="#recognition">Recognition</a></li>
+<li><a class="reference internal" href="#forced-alignment">Forced Alignment</a></li>
+<li><a class="reference internal" href="#parsing-xml">Parsing XML</a></li>
+<li><a class="reference internal" href="#serialization">Serialization</a></li>
+</ul>
+</li>
+<li><a class="reference internal" href="#plugin-system">Plugin System</a><ul>
+<li><a class="reference internal" href="#entry-point-groups">Entry Point Groups</a></li>
+<li><a class="reference internal" href="#minimal-recognition-plugin">Minimal Recognition Plugin</a><ul>
+<li><a class="reference internal" href="#running-the-example">Running the Example</a></li>
+</ul>
+</li>
+<li><a class="reference internal" href="#optional-extensions">Optional Extensions</a><ul>
+<li><a class="reference internal" href="#model-specific-inference-options">Model-Specific Inference Options</a></li>
+<li><a class="reference internal" href="#training-with-existing-ketos-commands">Training with Existing ketos Commands</a><ul>
+<li><a class="reference internal" href="#training-and-data-configs">Training and Data Configs</a></li>
+<li><a class="reference internal" href="#datasets-and-data-loaders">Datasets and Data Loaders</a></li>
+<li><a class="reference internal" href="#trainer-and-checkpoints">Trainer and Checkpoints</a></li>
+<li><a class="reference internal" href="#registering-and-running-the-trainer">Registering and Running the Trainer</a></li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><a class="reference internal" href="#low-level-api">Low-Level API</a></li>
+</ul>
+</li>
+</ul>
+
+  </div><div class="relations">
+<h3>Related Topics</h3>
+<ul>
+  <li><a href="../index.html">Documentation overview</a><ul>
+  <li><a href="index.html">User Guide</a><ul>
+      <li>Previous: <a href="models.html" title="previous chapter">Model Management</a></li>
+      <li>Next: <a href="../api/index.html" title="next chapter">Python API</a></li>
+  </ul></li>
+  </ul></li>
+</ul>
+</div>
+<search id="searchbox" style="display: none" role="search">
+  <h3 id="searchlabel">Quick search</h3>
+    <div class="searchformwrapper">
+    <form class="search" action="../search.html" method="get">
+      <input type="text" name="q" aria-labelledby="searchlabel" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"/>
+      <input type="submit" value="Go" />
+    </form>
+    </div>
+</search>
+<script>document.getElementById('searchbox').style.display = "block"</script>
+<h3>Versions</h3>
+<ul>
+  <li><a href="../../2.0.0/index.html">2.0.0</a></li>
+  <li><a href="../../3.0/index.html">3.0</a></li>
+  <li><a href="../../4.0/index.html">4.0</a></li>
+  <li><a href="../../4.1/index.html">4.1</a></li>
+  <li><a href="../../4.2.0/index.html">4.2.0</a></li>
+  <li><a href="../../4.3.0/index.html">4.3.0</a></li>
+  <li><a href="../../5.0.0/index.html">5.0.0</a></li>
+  <li><a href="../../5.1/index.html">5.1</a></li>
+  <li><a href="../../5.2/index.html">5.2</a></li>
+  <li><a href="../../5.3.0/index.html">5.3.0</a></li>
+  <li><a href="../../6.0.0/index.html">6.0.0</a></li>
+  <li><a href="../../7.0/user_guide/api.html">7.0</a></li>
+  <li><a href="../../7.1/user_guide/api.html">7.1</a></li>
+  <li><a href="../../7.2/user_guide/api.html">7.2</a></li>
+  <li><a href="api.html">7.3</a></li>
+  <li><a href="../../main/user_guide/api.html">main</a></li>
+</ul>
+
+
+        </div>
+      </div>
+      <div class="clearer"></div>
+    </div>
+    <div class="footer">
+      &#169;2015-2026, Benjamin Kiessling.
+      
+      |
+      Powered by <a href="https://www.sphinx-doc.org/">Sphinx 8.2.3</a>
+      &amp; <a href="https://alabaster.readthedocs.io">Alabaster 1.0.0</a>
+      
+      |
+      <a href="../_sources/user_guide/api.rst.txt"
+          rel="nofollow">Page source</a>
+    </div>
+
+    
+
+    
+  </body>
+</html>
