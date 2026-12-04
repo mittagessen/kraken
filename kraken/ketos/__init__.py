@@ -33,6 +33,7 @@ from .util import _load_config, to_ptl_device
 from kraken.configs import (Config,
                             TrainingDataConfig,
                             VGSLPreTrainingConfig,
+                            VGSLPreTrainingDataConfig,
                             VGSLRecognitionTrainingConfig,
                             VGSLRecognitionTrainingDataConfig,
                             BLLASegmentationTrainingConfig,
@@ -58,7 +59,7 @@ Image.MAX_IMAGE_PIXELS = 20000 ** 2
                                                 'test': VGSLRecognitionTrainingDataConfig().__dict__,
                                                 'segtrain': {**BLLASegmentationTrainingConfig().__dict__, **BLLASegmentationTrainingDataConfig().__dict__},
                                                 'segtest': {**BLLASegmentationTrainingConfig().__dict__, **BLLASegmentationTrainingDataConfig().__dict__},
-                                                'pretrain': {**VGSLRecognitionTrainingDataConfig().__dict__, **VGSLPreTrainingConfig().__dict__},
+                                                'pretrain': {**VGSLPreTrainingDataConfig().__dict__, **VGSLPreTrainingConfig().__dict__},
                                                 'rotrain': {**ROTrainingConfig().__dict__, **ROTrainingDataConfig().__dict__}}))
 @click.version_option()
 @click.pass_context

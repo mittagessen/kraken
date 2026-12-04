@@ -17,6 +17,7 @@ PageXML parsing.
 """
 import logging
 from collections import defaultdict
+from lxml import etree
 
 from iso639 import Lang
 from iso639.exceptions import InvalidLanguageValue
@@ -85,7 +86,10 @@ def parse_page(doc, filename, linetype):
     page_default_lang = parse_page_langs(image)
 
     imagename = base_directory.joinpath(image.get('imageFilename'))
-    image_size = int(image.get('imageWidth')), int(image.get('imageHeight'))
+    try:
+        image_size = int(image.get('imageWidth')), int(image.get('imageHeight'))
+    except (TypeError, ValueError):
+        image_size = 0, 0
 
     if not image_size[0] or not image_size[1]:
         logger.warning(f'Invalid image dimensions {image_size} in {filename}. Attempting to read from image file.')
@@ -139,8 +143,15 @@ def parse_page(doc, filename, linetype):
             region_default_lang = page_default_lang
 
         # fall back to default region type if nothing is given
-        if not rtype:
+        if rtype:
+            tag_set.add(rtype)
+        else:
             rtype = page_regions[region.tag.split('}')[-1]]
+
+        for tag_vals in tags.values():
+            for t in tag_vals:
+                if 'type' in t:
+                    tag_set.add(t['type'])
 
         tags['type'] = [{'type': rtype}]
         if region_has_coords:
@@ -181,12 +192,22 @@ def parse_page(doc, filename, linetype):
             text = ''
             manual_transcription = line.find('./{*}TextEquiv')
             if manual_transcription is not None:
-                transcription = manual_transcription
+                for el in manual_transcription.findall('.//{*}Unicode'):
+                    if el.text:
+                        text += el.text
+            elif (words := line.findall('./{*}Word')):
+                word_texts = []
+                for word in words:
+                    if (w_te := word.find('./{*}TextEquiv')) is not None:
+                        wt = ''.join(el.text for el in w_te.findall('.//{*}Unicode') if el.text)
+                    else:
+                        wt = ''.join(el.text for el in word.findall('./{*}Glyph/{*}TextEquiv/{*}Unicode') if el.text)
+                    word_texts.append(wt)
+                text = ' '.join(word_texts)
             else:
-                transcription = line
-            for el in transcription.findall('.//{*}Unicode'):
-                if el.text:
-                    text += el.text
+                for el in line.findall('.//{*}Unicode'):
+                    if el.text:
+                        text += el.text
             # retrieve line tags if custom string is set and contains
             line_tags = {}
             if (custom_str := line.get('custom')) is not None:
@@ -198,7 +219,7 @@ def parse_page(doc, filename, linetype):
                     reg_cus = {}
                     if (parent_str := line.getparent().get('custom')) is not None:
                         reg_cus = parse_page_custom(parent_str)
-                        if 'readingOrder' not in reg_cus or 'index' not in reg_cus['readingOrder']:
+                        if 'readingOrder' not in reg_cus or not reg_cus['readingOrder'] or 'index' not in reg_cus['readingOrder'][0]:
                             logger.info('Incomplete `custom` attribute reading order found.')
                         elif not region_has_coords:
                             logger.warning(f'Region {region_id} in custom reading order lacks coordinates; skipping.')
@@ -221,6 +242,11 @@ def parse_page(doc, filename, linetype):
             if (split := line_tags.get('split', None)) is not None and len(split) == 1:
                 line_split = split[0]['type']
                 line_tags.pop('split')
+
+            for tag_vals in line_tags.values():
+                for t in tag_vals:
+                    if 'type' in t:
+                        tag_set.add(t['type'])
 
             if linetype == 'baselines':
                 line_obj = BaselineLine(id=line_id,
@@ -273,24 +299,24 @@ def parse_page(doc, filename, linetype):
     raw_orders = {}
     ro_el = doc.find('.//{*}ReadingOrder')
     if ro_el is not None:
-        reading_orders = ro_el.getchildren()
+        reading_orders = list(ro_el.iterchildren(tag=etree.Element))
         # UnorderedGroup at top-level => treated as multiple reading orders
         if len(reading_orders) == 1 and reading_orders[0].tag.endswith('UnorderedGroup'):
-            reading_orders = reading_orders[0].getchildren()
+            reading_orders = list(reading_orders[0].iterchildren(tag=etree.Element))
 
         def _parse_group(el):
             _ro = []
             if el.tag.endswith('UnorderedGroup'):
                 # Nested UnorderedGroup: flatten in document order with warning
                 logger.warning('Nested UnorderedGroup found in reading order, flattening in document order.')
-                for child in el.iterchildren():
+                for child in el.iterchildren(tag=etree.Element):
                     child_result = _parse_group(child)
                     if isinstance(child_result, list):
                         _ro.extend(child_result)
                     else:
                         _ro.append(child_result)
             elif el.tag.endswith('OrderedGroup'):
-                for child in el.iterchildren():
+                for child in el.iterchildren(tag=etree.Element):
                     child_result = _parse_group(child)
                     if isinstance(child_result, list):
                         _ro.extend(child_result)

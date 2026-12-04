@@ -5,7 +5,8 @@ line and Segmentation records.
 """
 import unittest
 
-from kraken.containers import BaselineLine, BBoxLine, Region, Segmentation
+from kraken.containers import (BaselineLine, BaselineOCRRecord, BBoxLine,
+                               BBoxOCRRecord, Region, Segmentation)
 
 
 SHARED_KWARGS = dict(
@@ -310,4 +311,60 @@ class TestSegmentationCasts(unittest.TestCase):
         out = seg.to_bbox()
         self.assertEqual(out.type, 'bbox')
         self.assertEqual(out.lines, [])
+
+
+class TestOCRRecordReorder(unittest.TestCase):
+    """
+    Test that BaselineOCRRecord and BBoxOCRRecord preserve line fields and
+    fall back to line base_dir during BiDi reordering.
+    """
+
+    def test_baseline_reorder_preserves_fields(self):
+        line = BaselineLine(
+            baseline=[(0, 20), (100, 20)],
+            boundary=[(0, 0), (100, 0), (100, 30), (0, 30)],
+            id='l1',
+            base_dir='R',
+            language=['ara'],
+            regions=['r1'],
+        )
+        rec = BaselineOCRRecord('123 abc', [(i * 10, (i + 1) * 10) for i in range(7)], [0.9] * 7, line)
+        reordered = rec.logical_order()
+        self.assertEqual(reordered.language, ['ara'])
+        self.assertEqual(reordered.base_dir, 'R')
+        self.assertEqual(reordered._line_base_dir, 'R')
+
+    def test_bbox_reorder_preserves_fields(self):
+        line = BBoxLine(
+            bbox=(0, 0, 30, 100),
+            id='l1',
+            base_dir='R',
+            language=['heb'],
+            text_direction='vertical-rl',
+        )
+        cuts = [((0, i * 10), (30, i * 10), (30, (i + 1) * 10), (0, (i + 1) * 10)) for i in range(3)]
+        rec = BBoxOCRRecord('abc', cuts, [0.9] * 3, line)
+        reordered = rec.logical_order()
+        self.assertEqual(reordered.language, ['heb'])
+        self.assertEqual(reordered.text_direction, 'vertical-rl')
+        self.assertEqual(reordered.base_dir, 'R')
+
+    def test_indexing_slicing_and_missing_boundary(self):
+        bl_no_bound = BaselineLine(id='l1', baseline=[(0, 10), (50, 10)], boundary=None)
+        rec_bl = BaselineOCRRecord('abc', [(0, 10), (10, 20), (20, 30)], [0.8, 0.9, 1.0], bl_no_bound)
+        self.assertEqual(rec_bl.cuts, ((), (), ()))
+        self.assertEqual(rec_bl[0], ('a', (), 0.8))
+        self.assertEqual(list(rec_bl), [('a', (), 0.8), ('b', (), 0.9), ('c', (), 1.0)])
+        self.assertEqual(rec_bl[0:2][0], 'ab')
+        self.assertEqual(rec_bl[0:2][1], ())
+        self.assertEqual(rec_bl[2:2], ('', (), 0.0))
+        with self.assertRaises(IndexError):
+            _ = rec_bl[-4]
+
+        bx = BBoxLine(id='l2', bbox=(0, 0, 30, 10))
+        cuts = [((i * 10, 0), ((i + 1) * 10, 0), ((i + 1) * 10, 10), (i * 10, 10)) for i in range(3)]
+        rec_bx = BBoxOCRRecord('abc', cuts, [0.8, 0.9, 1.0], bx)
+        self.assertEqual(rec_bx[1:1], ('', (), 0.0))
+        with self.assertRaises(IndexError):
+            _ = rec_bx[-4]
 

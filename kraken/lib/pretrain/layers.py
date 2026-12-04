@@ -67,12 +67,12 @@ class Wav2Vec2Mask(nn.Module, BaseModel):
 
         # NCHW -> NWC
         inputs = inputs.transpose(1, 3).reshape(-1, W, C)
-        mask_indices = compute_mask_indices((N, W), self.mask_prob, self.mask_width)
+        mask_indices = compute_mask_indices((N, W), self.mask_prob, self.mask_width, seq_len=seq_len)
         mask_indices = torch.from_numpy(mask_indices).to(inputs.device)
 
         unmasked_features = inputs.clone()
         # mask out
-        inputs[mask_indices] = self.mask_emb.weight
+        inputs[mask_indices] = self.mask_emb.weight.to(inputs.dtype)
         # project into same dimensionality as final recurrent layer
         unmasked_features = self.project_q(unmasked_features)
         unmasked_samples = unmasked_features[mask_indices].view(unmasked_features.size(0), -1, unmasked_features.size(-1))

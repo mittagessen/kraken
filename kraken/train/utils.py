@@ -15,18 +15,19 @@
 """
 Training loop interception helpers
 """
+import math
 import torch
 import logging
 import warnings
 import lightning as L
 from os import path
+from pathlib import Path
 
 from collections import Counter
 from dataclasses import dataclass
 from torch.optim import lr_scheduler
 from typing import TYPE_CHECKING, Optional, Union
-from lightning.pytorch.callbacks import (BaseFinetuning, Callback,
-                                         LearningRateMonitor)
+from lightning.pytorch.callbacks import Callback, LearningRateMonitor
 
 from kraken.lib import progress
 from kraken.lib.exceptions import KrakenInputException
@@ -39,8 +40,10 @@ logger = logging.getLogger(__name__)
 __all__ = ['SegmentationTestMetrics',
            'RecognitionTestMetrics',
            'KrakenTrainer',
+           'KrakenFreezeBackbone',
            'KrakenOnExceptionCheckpoint',
            'configure_optimizer_and_lr_scheduler',
+           'configure_lr_scheduler',
            'worker_init_fn',
            'validation_worker_init_fn']
 
@@ -136,6 +139,8 @@ class KrakenTrainer(L.Trainer):
             kwargs['callbacks'] = [kwargs['callbacks']]
 
         if pl_logger:
+            if log_dir is None:
+                log_dir = Path.cwd()
             if 'logger' in kwargs and isinstance(kwargs['logger'], L.pytorch.loggers.logger.Logger):
                 logger.debug('Experiment logger has been provided outside KrakenTrainer as `logger`')
             elif isinstance(pl_logger, L.pytorch.loggers.logger.Logger):
@@ -171,7 +176,6 @@ class KrakenTrainer(L.Trainer):
 
         kwargs['callbacks'].extend([KrakenSetOneChannelMode()])
         super().__init__(*args, **kwargs)
-        self.automatic_optimization = False
 
     def test(self, *args, **kwargs) -> TestMetrics:
         super().test(*args, **kwargs)
@@ -208,39 +212,53 @@ class KrakenOnExceptionCheckpoint(Callback):
         trainer.save_checkpoint(self.ckpt_path)
 
 
-class KrakenFreezeBackbone(BaseFinetuning):
+class KrakenFreezeBackbone(Callback):
     """
     Callback freezing all but the last layer for fixed number of iterations.
     """
-    def __init__(self, unfreeze_at_iterations=10):
+    def __init__(self, unfreeze_at_iterations: int = 10):
         super().__init__()
         self.unfreeze_at_iteration = unfreeze_at_iterations
+        self._frozen = False
 
-    def freeze_before_training(self, pl_module):
-        pass
+    @staticmethod
+    def _get_backbone(pl_module: "L.LightningModule") -> torch.nn.Module:
+        if hasattr(pl_module.net, 'nn') and isinstance(pl_module.net.nn, torch.nn.Sequential):
+            return pl_module.net.nn[:-1]
+        if isinstance(pl_module.net, torch.nn.Sequential):
+            return pl_module.net[:-1]
+        raise ValueError(f'Cannot determine backbone layers to freeze for {type(pl_module.net).__name__}.')
 
-    def finetune_function(self, pl_module, current_epoch, optimizer):
-        pass
+    @staticmethod
+    def _freeze_module(module: torch.nn.Module) -> None:
+        for param in module.parameters():
+            param.requires_grad = False
+            param.grad = None
+        for sub in module.modules():
+            if isinstance(sub, torch.nn.modules.batchnorm._BatchNorm):
+                sub.eval()
+
+    @staticmethod
+    def _unfreeze_module(module: torch.nn.Module) -> None:
+        for param in module.parameters():
+            param.requires_grad = True
+        module.train()
 
     def on_train_start(self, trainer: "L.Trainer", pl_module: "L.LightningModule") -> None:
-        self.freeze(pl_module.net[:-1])
-
-    def on_train_batch_start(self, trainer: "L.Trainer", pl_module: "L.LightningModule", batch, batch_idx) -> None:
-        """
-        Called for each training batch.
-        """
-        if trainer.global_step == self.unfreeze_at_iteration:
-            for opt_idx, optimizer in enumerate(trainer.optimizers):
-                num_param_groups = len(optimizer.param_groups)
-                self.unfreeze_and_add_param_group(modules=pl_module.net[:-1],
-                                                  optimizer=optimizer,
-                                                  train_bn=True,)
-                current_param_groups = optimizer.param_groups
-                self._store(pl_module, opt_idx, num_param_groups, current_param_groups)
+        if trainer.global_step < self.unfreeze_at_iteration:
+            self._freeze_module(self._get_backbone(pl_module))
+            self._frozen = True
+        else:
+            self._frozen = False
 
     def on_train_epoch_start(self, trainer: "L.Trainer", pl_module: "L.LightningModule") -> None:
-        """Called when the epoch begins."""
-        pass
+        if self._frozen and trainer.global_step < self.unfreeze_at_iteration:
+            self._freeze_module(self._get_backbone(pl_module))
+
+    def on_train_batch_start(self, trainer: "L.Trainer", pl_module: "L.LightningModule", batch, batch_idx) -> None:
+        if self._frozen and trainer.global_step >= self.unfreeze_at_iteration:
+            self._unfreeze_module(self._get_backbone(pl_module))
+            self._frozen = False
 
 
 class KrakenSetOneChannelMode(Callback):
@@ -249,19 +267,42 @@ class KrakenSetOneChannelMode(Callback):
     """
     def on_train_epoch_end(self, trainer: "L.Trainer", pl_module: "L.LightningModule") -> None:
         # fill one_channel_mode after 1 iteration over training data set
-        if not trainer.sanity_checking and trainer.current_epoch == 0 and 'recognition' in pl_module.net.model_type:
+        net = getattr(pl_module, 'net', None)
+        if not trainer.sanity_checking and trainer.current_epoch == 0 and getattr(net, 'input', (None, None))[1] == 1:
             ds = trainer.datamodule.train_set
             im_mode = getattr(ds.dataset.transforms, 'im_mode', ds.dataset.im_mode)
-            if im_mode in ['1', 'L']:
-                logger.info(f'Setting model one_channel_mode to {im_mode}.')
-                pl_module.net.one_channel_mode = im_mode
+            mode = '1' if im_mode == '1' else 'L'
+            logger.info(f'Setting model one_channel_mode to {mode}.')
+            pl_module.net.one_channel_mode = mode
 
 
-def configure_optimizer_and_lr_scheduler(hparams, params, len_train_set=None, loss_tracking_mode='max'):
+def configure_optimizer_and_lr_scheduler(hparams, params, len_train_set=None, loss_tracking_mode='max', world_size=1):
     optimizer = hparams.optimizer
     lrate = hparams.lrate
     momentum = hparams.momentum
     weight_decay = hparams.weight_decay
+
+    # XXX: Warmup is not configured here because it needs to be manually done in optimizer_step()
+    logger.debug(f'Constructing {optimizer} optimizer (lr: {lrate}, momentum: {momentum})')
+    optim_cls = getattr(torch.optim, optimizer, None)
+    if optim_cls is None:
+        raise ValueError(f'Unsupported optimizer {optimizer}.')
+    if optimizer in ['Adam', 'AdamW']:
+        optim = optim_cls(params, lr=lrate, weight_decay=weight_decay)
+    else:
+        optim = optim_cls(params,
+                          lr=lrate,
+                          momentum=momentum,
+                          weight_decay=weight_decay)
+    return configure_lr_scheduler(hparams,
+                                  optim,
+                                  len_train_set=len_train_set,
+                                  loss_tracking_mode=loss_tracking_mode,
+                                  world_size=world_size)
+
+
+def configure_lr_scheduler(hparams, optim, len_train_set=None, loss_tracking_mode='max', world_size=1):
+    lrate = hparams.lrate
     schedule = hparams.schedule
     gamma = hparams.gamma
     cos_t_max = hparams.cos_t_max
@@ -272,15 +313,6 @@ def configure_optimizer_and_lr_scheduler(hparams, params, len_train_set=None, lo
     epochs = hparams.epochs
     completed_epochs = hparams.completed_epochs
 
-    # XXX: Warmup is not configured here because it needs to be manually done in optimizer_step()
-    logger.debug(f'Constructing {optimizer} optimizer (lr: {lrate}, momentum: {momentum})')
-    if optimizer in ['Adam', 'AdamW']:
-        optim = getattr(torch.optim, optimizer)(params, lr=lrate, weight_decay=weight_decay)
-    else:
-        optim = getattr(torch.optim, optimizer)(params,
-                                                lr=lrate,
-                                                momentum=momentum,
-                                                weight_decay=weight_decay)
     lr_sched = {}
     if schedule == 'exponential':
         lr_sched = {'scheduler': lr_scheduler.ExponentialLR(optim, gamma, last_epoch=completed_epochs - 1),
@@ -305,11 +337,17 @@ def configure_optimizer_and_lr_scheduler(hparams, params, len_train_set=None, lo
             raise ValueError('1cycle learning rate scheduler selected but '
                              'number of epochs is less than 0 '
                              f'({epochs}).')
-        last_epoch = completed_epochs * len_train_set if completed_epochs else -1
+        if not len_train_set:
+            raise ValueError('Training set length must be positive for 1cycle learning rate scheduler.')
+        batch_size = max(1, getattr(hparams, 'batch_size', 1))
+        accum = max(1, getattr(hparams, 'accumulate_grad_batches', 1))
+        num_samples = math.ceil(len_train_set / max(1, world_size))
+        steps_per_epoch = max(1, math.ceil(math.ceil(num_samples / batch_size) / accum))
+        last_epoch = completed_epochs * steps_per_epoch if completed_epochs else -1
         lr_sched = {'scheduler': lr_scheduler.OneCycleLR(optim,
                                                          max_lr=lrate,
                                                          epochs=epochs,
-                                                         steps_per_epoch=len_train_set,
+                                                         steps_per_epoch=steps_per_epoch,
                                                          last_epoch=last_epoch),
                     'interval': 'step'}
     elif schedule != 'constant':

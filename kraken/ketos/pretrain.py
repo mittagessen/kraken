@@ -115,12 +115,16 @@ Image.MAX_IMAGE_PIXELS = 20000 ** 2
 @click.option('-g',
               '--gamma',
               type=float,
-              help='Decay factor for exponential, step, and reduceonplateau learning rate schedules')
+              help='Decay factor for exponential and step learning rate schedules')
 @click.option('--legacy-polygons', is_flag=True, help='Deprecated and ignored.')
 @click.option('-ss',
               '--step-size',
               type=int,
               help='Number of validation runs between learning rate decay for exponential and step LR schedules')
+@click.option('--sched-factor',
+              'rop_factor',
+              type=float,
+              help='Decay factor for reduceonplateau LR schedule.')
 @click.option('--sched-patience',
               'rop_patience',
               type=int,
@@ -237,7 +241,7 @@ def pretrain(ctx, **kwargs):
                                        filename='checkpoint_abort')]
     checkpoint_callback = ModelCheckpoint(dirpath=Path(m_config.checkpoint_path),
                                           save_top_k=10,
-                                          monitor='CE',
+                                          monitor='val_metric',
                                           mode='min',
                                           auto_insert_metric_name=False,
                                           filename='checkpoint_{epoch:02d}-{val_metric:.4f}')
@@ -260,7 +264,6 @@ def pretrain(ctx, **kwargs):
                             callbacks=cbs,
                             gradient_clip_val=m_config.gradient_clip_val,
                             num_sanity_val_steps=0,
-                            use_distributed_sampler=False,
                             pl_logger=params.get('pl_logger'),
                             log_dir=params.get('log_dir'),
                             wandb_project=ctx.meta['wandb_project'],
@@ -286,6 +289,9 @@ def pretrain(ctx, **kwargs):
         else:
             trainer.fit(model, data_module)
 
+    if not checkpoint_callback.best_model_path or checkpoint_callback.best_model_score is None:
+        logger.warning('No checkpoint was saved during training; skipping conversion to weights file.')
+        return
     score = checkpoint_callback.best_model_score.item()
     message(f'Best model checkpoint: {checkpoint_callback.best_model_path}')
 

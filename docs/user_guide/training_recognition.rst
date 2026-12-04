@@ -61,6 +61,63 @@ When using compiled datasets, set ``format_type`` to ``binary``.
 
 .. _`eScriptorium`: https://www.escriptorium.fr/
 
+Model Architectures
+-------------------
+
+Select a recognition architecture with ``ketos train --arch``. kraken ships two
+recognition architectures by default, and plugins might provide additional
+ones. ``ketos train --help`` lists the choices from installed plugins.
+
+- ``vgsl`` (default): the classic kraken architecture defined by a `VGSL`
+  specification string (``-s/--spec``), typically a small
+  convolutional/BiLSTM network with a CTC output layer.
+- ``ppocrv6``: a pure-PyTorch implementation of the PP-OCRv6 text recognition
+  architecture. It usually achieves better accuracy when fine-tuned from a base
+  model than VGSL architectures.
+
+.. code-block:: console
+
+    $ ketos train --arch ppocrv6 -t training_manifest.txt -e validation_manifest.txt
+
+Training from scratch defaults to ``vgsl``. Ketos detects the architecture from
+a recognized checkpoint passed to ``--load``, ``--resume``, or ``ketos test
+--model``. It also detects the architecture from a safetensors file passed to
+``--load`` or ``ketos test --model``.
+
+Hyperparameter defaults are architecture-dependent. Options that are not set
+explicitly (on the command line or in a ``--config`` experiment file) are
+filled in from the selected architecture's configuration, e.g. PP-OCRv6
+defaults to a Muon+AdamW hybrid optimizer with a warmup+cosine schedule and a
+fixed number of epochs (``--quit fixed``), while VGSL training defaults to
+AdamW with a constant schedule and early stopping. The defaults printed by
+``ketos train --help`` are those of the ``vgsl`` family.
+
+Some architectures provided by model plugins define custom options, either for
+the model or how its data is prepared, that do not exist for
+``vgsl``/``ppocrv6`` models. Use ``-O key=value`` on ``ketos train`` and
+``ketos test`` to set these custom options. The following commands illustrate
+the options of the dummy ``line-ocr`` architecture from :ref:`plugin_training`.
+
+.. code-block:: console
+
+    $ ketos train --arch line-ocr -f binary -O max_line_width=1536 -O ctc_weight=0.5 -t training_manifest.txt
+    $ ketos test -f binary -m line-ocr.safetensors -O max_line_width=1536 -e test_manifest.txt
+
+Values are interpreted as JSON literals (``false`` becomes a boolean, ``0.5``
+a float, ``[1, 2]`` a list); values that do not parse as JSON are used as
+plain strings. Keys that are not part of the architecture's configuration
+cause an error. ``-O`` takes precedence over the dedicated flag when both set
+the same option. In experiment files these options are written as ordinary
+keys of the subcommand section.
+
+PP-OCRv6 models come in three sizes selected with ``--variant``: ``tiny``,
+``small`` (default), and ``medium``. Inputs are a fixed line height set by
+``--height`` (default: 96 pixels). 
+
+All models are saved in the standard safetensors weights format and work with
+``kraken ocr``, ``ketos test``. However, only ``vgsl`` models can be converted
+to the legacy CoreML format.
+
 Use Cases
 ---------
 
@@ -133,7 +190,7 @@ learning rate schedule is reset.
 
 When fine-tuning, the ``--resize`` option controls how the output layer is
 adapted when the training data contains characters not seen in the original
-model:
+model (for both VGSL and PP-OCRv6 models):
 
 - ``fail``: Abort if training data and model codec do not match (default).
 - ``union``: Add new code points to the existing codec.
@@ -163,10 +220,10 @@ training is interrupted by an unhandled exception.
 Freezing the Backbone
 ~~~~~~~~~~~~~~~~~~~~~
 
-When fine-tuning on a small dataset, it can be useful to freeze the backbone
-(all layers except the output layer) for an initial number of samples to avoid
-catastrophic forgetting. The ``--freeze-backbone`` option sets the number of
-training samples to keep the backbone frozen for:
+When fine-tuning a VGSL model on a small dataset, it can be useful to freeze
+the backbone (all layers except the output layer) for an initial number of
+samples to avoid catastrophic forgetting. The ``--freeze-backbone`` option
+sets the number of training samples to keep the backbone frozen for:
 
 .. code-block:: console
 
@@ -175,12 +232,15 @@ training samples to keep the backbone frozen for:
 Early Stopping
 --------------
 
-By default, the ``train`` command uses early stopping (``--quit early``). This
-means training will stop when the validation metric (character accuracy) does
+By default, the ``train`` command uses early stopping for VGSL models
+(``--quit early``; PP-OCRv6 defaults to ``--quit fixed``). With early stopping
+training will stop when the validation metric (character accuracy) does
 not improve for ``--lag`` consecutive evaluation runs. The ``--min-epochs``
 option ensures a minimum number of epochs are trained regardless of early
 stopping. Set ``--quit fixed`` combined with ``--epochs`` to train for an exact
 number of epochs.
+
+.. _lr_schedules:
 
 Learning Rate Schedules
 -----------------------
@@ -278,6 +338,11 @@ For PP-OCRv6, select the architecture and model variant in the ``train`` section
     to the ``checkpoint_path`` key, and ``--sched-patience`` maps to
     ``rop_patience``.
 
+Keys that do not correspond to a command line option are treated like ``-O``
+options: they set fields of the selected architecture's training or data
+configuration and cause an error if the architecture does not know them.
+``-O`` values on the command line take precedence over the experiment file.
+
 Model Conversion
 ----------------
 
@@ -285,8 +350,8 @@ At the end of a successful training run, kraken will automatically convert the
 best performing checkpoint into a weights file in the format specified by
 ``--weights-format`` (default: ``safetensors``).
 
-PP-OCRv6 models can only be saved in safetensors format.
-Core ML output is only supported for VGSL models.
+PP-OCRv6 models can only be saved in safetensors format. CoreML output is only
+supported for VGSL models.
 
 If you need to convert a checkpoint manually, you can use the ``ketos convert``
 command.
@@ -299,12 +364,18 @@ train
 
 .. code-block::
 
+    --arch [vgsl|ppocrv6]           Recognition architecture family to train.
     -B, --batch-size INTEGER        batch sample size
     --pad INTEGER                   Left and right padding around lines
     -o, --output PATH               Directory to save checkpoints into.
     --weights-format TEXT           Output weights format.
-    -s, --spec TEXT                 VGSL spec of the network to train. CTC
+    -s, --spec TEXT                 [vgsl] VGSL spec of the network to train. CTC
                                     layer will be added automatically.
+    --variant [tiny|small|medium]
+                                    [ppocrv6] Model size.
+    --height INTEGER                [ppocrv6] Input line height.
+    --max-width INTEGER             [ppocrv6] Maximum line width after height
+                                    normalization.
     -i, --load PATH                 Load existing file to continue training
     --resume PATH                   Load a checkpoint to continue training
     -F, --freq FLOAT                Model saving and report generation
@@ -400,6 +471,8 @@ train
                                     store the logs. If not set, a directory
                                     will be created in the current working
                                     directory.
+    -O, --option KEY=VALUE          Architecture-specific option as key=value.
+                                    May be repeated.
 
 Evaluation
 ----------
@@ -419,6 +492,7 @@ test
 
 .. code-block::
 
+    --arch [vgsl|ppocrv6]           Recognition architecture family to test.
     -B, --batch-size INTEGER        Batch sample size
     -m, --model PATH                Model to evaluate
     -e, --test-data FILENAME       File(s) with paths to evaluation data.
@@ -449,6 +523,8 @@ test
                                     Ground truth normalization
     -n, --normalize-whitespace / --no-normalize-whitespace
                                     Normalizes unicode whitespace
+    -O, --option KEY=VALUE          Architecture-specific option as key=value.
+                                    May be repeated.
 
 Pretraining
 -----------

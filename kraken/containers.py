@@ -401,18 +401,7 @@ class ocr_record(ABC):
         return self._confidences
 
     def __iter__(self):
-        self.idx = -1
-        return self
-
-    @abstractmethod
-    def __next__(self) -> tuple[str,
-                                Union[list[tuple[int, int]],
-                                      tuple[tuple[int, int],
-                                            tuple[int, int],
-                                            tuple[int, int],
-                                            tuple[int, int]]],
-                                float]:
-        pass
+        return zip(self.prediction, self.cuts, self.confidences)
 
     @abstractmethod
     def __getitem__(self, key: Union[int, slice]):
@@ -485,25 +474,17 @@ class BaselineOCRRecord(ocr_record, BaselineLine):
             self._polygon_cuts, self._intersection_cache, self._bl_length = precompute_polygon_sections(
                 self.baseline, self.boundary, self._cuts)
         else:
-            self._polygon_cuts, self._intersection_cache, self._bl_length = [], {}, 0.0
+            self._polygon_cuts, self._intersection_cache, self._bl_length = [() for _ in self._cuts], {}, 0.0
 
     def __repr__(self) -> str:
         return f'pred: {self.prediction} baseline: {self.baseline} boundary: {self.boundary} confidences: {self.confidences}'
 
-    def __next__(self) -> tuple[str, int, float]:
-        if self.idx + 1 < len(self):
-            self.idx += 1
-            return (self.prediction[self.idx],
-                    self._polygon_cuts[self.idx],
-                    self.confidences[self.idx])
-        else:
-            raise StopIteration
-
     def _get_raw_item(self, key: int):
+        orig_key = key
         if key < 0:
             key += len(self)
-        if key >= len(self):
-            raise IndexError('Index (%d) is out of range' % key)
+        if key < 0 or key >= len(self):
+            raise IndexError('Index (%d) is out of range' % orig_key)
         return (self.prediction[key],
                 self._cuts[key],
                 self.confidences[key])
@@ -512,8 +493,13 @@ class BaselineOCRRecord(ocr_record, BaselineLine):
         if isinstance(key, slice):
             indices = range(*key.indices(len(self)))
             recs = [self._get_raw_item(i) for i in indices]
+            if not recs:
+                return ('', (), 0.0)
             prediction = ''.join([x[0] for x in recs])
-            flat_offsets = sum((tuple(x[1]) for x in recs), ())
+            confidence = np.mean([x[2] for x in recs])
+            if not self.baseline or not self.boundary:
+                return (prediction, (), confidence)
+            flat_offsets = [d for x in recs for d in x[1]]
             min_d = min(flat_offsets)
             max_d = max(flat_offsets)
             eps = np.finfo(float).eps
@@ -527,13 +513,13 @@ class BaselineOCRRecord(ocr_record, BaselineLine):
                 cut = tuple(o)
             else:
                 cut = compute_polygon_section(self.baseline, self.boundary, min_d, max_d)
-            confidence = np.mean([x[2] for x in recs])
             return (prediction, cut, confidence)
         elif isinstance(key, int):
+            orig_key = key
             if key < 0:
                 key += len(self)
-            if key >= len(self):
-                raise IndexError('Index (%d) is out of range' % key)
+            if key < 0 or key >= len(self):
+                raise IndexError('Index (%d) is out of range' % orig_key)
             return (self.prediction[key],
                     self._polygon_cuts[key],
                     self.confidences[key])
@@ -580,8 +566,9 @@ class BaselineOCRRecord(ocr_record, BaselineLine):
         """
         Reorder the record using the BiDi algorithm.
         """
+        eff_dir = base_dir if base_dir in ('L', 'R') else (self.base_dir if self.base_dir in ('L', 'R') else self._line_base_dir)
         prediction, order = get_display_map(self._prediction,
-                                            base_dir if base_dir in ('L', 'R') else None)
+                                            eff_dir if eff_dir in ('L', 'R') else None)
         cuts = [self._cuts[idx] for idx in order]
         confidences = [self._confidences[idx] for idx in order]
         line = BaselineLine(id=self.id,
@@ -592,13 +579,14 @@ class BaselineOCRRecord(ocr_record, BaselineLine):
                             imagename=self.imagename,
                             tags=self.tags,
                             split=self.split,
-                            regions=self.regions)
+                            regions=self.regions,
+                            language=self.language)
 
         rec = BaselineOCRRecord(prediction=prediction,
                                 cuts=cuts,
                                 confidences=confidences,
                                 line=line,
-                                base_dir=base_dir,
+                                base_dir=eff_dir,
                                 display_order=not self._display_order,
                                 logits=self.logits,
                                 image=self.image)
@@ -666,20 +654,12 @@ class BBoxOCRRecord(ocr_record, BBoxLine):
     def __repr__(self) -> str:
         return f'pred: {self.prediction} bbox: {self.bbox} confidences: {self.confidences}'
 
-    def __next__(self) -> tuple[str, int, float]:
-        if self.idx + 1 < len(self):
-            self.idx += 1
-            return (self.prediction[self.idx],
-                    self.cuts[self.idx],
-                    self.confidences[self.idx])
-        else:
-            raise StopIteration
-
     def _get_raw_item(self, key: int):
+        orig_key = key
         if key < 0:
             key += len(self)
-        if key >= len(self):
-            raise IndexError('Index (%d) is out of range' % key)
+        if key < 0 or key >= len(self):
+            raise IndexError('Index (%d) is out of range' % orig_key)
         return (self.prediction[key],
                 self.cuts[key],
                 self.confidences[key])
@@ -687,6 +667,8 @@ class BBoxOCRRecord(ocr_record, BBoxLine):
     def __getitem__(self, key: Union[int, slice]):
         if isinstance(key, slice):
             recs = [self._get_raw_item(i) for i in range(*key.indices(len(self)))]
+            if not recs:
+                return ('', (), 0.0)
             prediction = ''.join([x[0] for x in recs])
             box = [x[1] for x in recs]
             flat_box = [point for pol in box for point in pol]
@@ -734,8 +716,9 @@ class BBoxOCRRecord(ocr_record, BBoxLine):
             return self._reorder(base_dir)
 
     def _reorder(self, base_dir: Optional[Literal['L', 'R']] = None) -> 'BBoxOCRRecord':
+        eff_dir = base_dir if base_dir in ('L', 'R') else (self.base_dir if self.base_dir in ('L', 'R') else self._line_base_dir)
         prediction, order = get_display_map(self.prediction,
-                                            base_dir if base_dir in ('L', 'R') else None)
+                                            eff_dir if eff_dir in ('L', 'R') else None)
         cuts = [self.cuts[idx] for idx in order]
         confidences = [self.confidences[idx] for idx in order]
         # carry over whole line information
@@ -746,12 +729,14 @@ class BBoxOCRRecord(ocr_record, BBoxLine):
                         imagename=self.imagename,
                         tags=self.tags,
                         split=self.split,
-                        regions=self.regions)
+                        regions=self.regions,
+                        language=self.language,
+                        text_direction=self.text_direction)
         rec = BBoxOCRRecord(prediction=prediction,
                             cuts=cuts,
                             confidences=confidences,
                             line=line,
-                            base_dir=base_dir,
+                            base_dir=eff_dir,
                             display_order=not self._display_order,
                             logits=self.logits,
                             image=self.image)

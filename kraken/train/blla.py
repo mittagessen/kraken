@@ -16,17 +16,16 @@
 BLLA segmentation model trainer.
 """
 import re
+import copy
 import torch
 import logging
 import numpy as np
 import lightning as L
 import torch.nn.functional as F
 
-from lightning.pytorch.callbacks import EarlyStopping
 
 from torch import nn
 from kraken.train.losses import SoftDiceLoss
-from torch.optim import lr_scheduler
 from torch.utils.data import DataLoader, Subset, default_collate, random_split
 from torchmetrics.classification import MultilabelAccuracy, MultilabelJaccardIndex
 
@@ -192,7 +191,10 @@ class BLLASegmentationDataModule(L.LightningDataModule):
             logger.info(f'No explicit validation data provided. Splitting off '
                         f'{val_len} (of {len(train_set)}) samples to validation '
                         'set.')
-            self.train_set, self.val_set = random_split(train_set, (train_len, val_len))
+            self.train_set, val_subset = random_split(train_set, (train_len, val_len))
+            val_ds = copy.copy(train_set)
+            val_ds.aug = None
+            self.val_set = Subset(val_ds, val_subset.indices)
         elif self.test_data:
             pass
         else:
@@ -226,7 +228,9 @@ class BLLASegmentationDataModule(L.LightningDataModule):
             if len(self.val_set) == 0:
                 raise ValueError('No valid validation data provided. Please add some.')
             self.train_set.dataset.transforms = transforms
+            self.train_set.dataset.pad = self.trainer.lightning_module.hparams.config.padding
             self.val_set.dataset.transforms = transforms
+            self.val_set.dataset.pad = self.trainer.lightning_module.hparams.config.padding
             # make sure class mapping is serializable dict
             self.hparams.data_config.line_class_mapping = dict(self.train_set.dataset.class_mapping['baselines'])
             self.hparams.data_config.region_class_mapping = dict(self.train_set.dataset.class_mapping['regions'])
@@ -295,6 +299,7 @@ class BLLASegmentationModel(KrakenTrainerModule):
     _config_class = BLLASegmentationTrainingConfig
     _data_config_class = BLLASegmentationTrainingDataConfig
     _data_module_class = BLLASegmentationDataModule
+    _monitor = 'val_mean_iu'
 
     def __init__(self,
                  config: BLLASegmentationTrainingConfig,
@@ -356,6 +361,7 @@ class BLLASegmentationModel(KrakenTrainerModule):
         x, y = batch['image'], batch['target']
         output, _ = self.net(x)
         output = F.interpolate(output, size=(y.size(2), y.size(3)))
+        y = y.to(dtype=output.dtype)
         loss = self.criterion(output, y)
         if self.dice is not None:
             loss = loss + self.dice_weight * self.dice(torch.sigmoid(output), y)
@@ -398,7 +404,7 @@ class BLLASegmentationModel(KrakenTrainerModule):
                 three_ch = np.stack([pred_np[self.start_sep_idx],
                                      pred_np[self.end_sep_idx],
                                      pred_np[cls_idx]])
-                pred_lines = vectorize_lines(three_ch)
+                pred_lines = vectorize_lines(three_ch, device=self.device)
                 for pl in pred_lines:
                     pts = torch.tensor(pl, dtype=torch.float32)
                     all_pred_polylines.append(interpolate_polyline(pts))
@@ -423,17 +429,17 @@ class BLLASegmentationModel(KrakenTrainerModule):
 
             logger.info(f'validation run: accuracy {pixel_accuracy} mean_acc {mean_accuracy} mean_iu {mean_iu} freq_iu {freq_iu}')
 
-            self.log('val_accuracy', pixel_accuracy, on_step=False, on_epoch=True, prog_bar=True, logger=True)
-            self.log('val_mean_acc', mean_accuracy, on_step=False, on_epoch=True, prog_bar=True, logger=True)
-            self.log('val_mean_iu', mean_iu, on_step=False, on_epoch=True, prog_bar=True, logger=True)
-            self.log('val_freq_iu', freq_iu, on_step=False, on_epoch=True, prog_bar=True, logger=True)
-            self.log('val_metric', mean_iu, on_step=False, on_epoch=True, prog_bar=False, logger=True)
+            self.log('val_accuracy', pixel_accuracy, on_step=False, on_epoch=True, prog_bar=True, logger=True, sync_dist=True)
+            self.log('val_mean_acc', mean_accuracy, on_step=False, on_epoch=True, prog_bar=True, logger=True, sync_dist=True)
+            self.log('val_mean_iu', mean_iu, on_step=False, on_epoch=True, prog_bar=True, logger=True, sync_dist=True)
+            self.log('val_freq_iu', freq_iu, on_step=False, on_epoch=True, prog_bar=True, logger=True, sync_dist=True)
+            self.log('val_metric', mean_iu, on_step=False, on_epoch=True, prog_bar=False, logger=True, sync_dist=True)
 
             if self.val_bl_metrics:
                 bl_agg = aggregate_detection_metrics(self.val_bl_metrics)
-                self.log('val_bl_precision', bl_agg['precision'], on_step=False, on_epoch=True, prog_bar=False, logger=True)
-                self.log('val_bl_recall', bl_agg['recall'], on_step=False, on_epoch=True, prog_bar=False, logger=True)
-                self.log('val_bl_f1', bl_agg['f1'], on_step=False, on_epoch=True, prog_bar=True, logger=True)
+                self.log('val_bl_precision', bl_agg['precision'], on_step=False, on_epoch=True, prog_bar=False, logger=True, sync_dist=True)
+                self.log('val_bl_recall', bl_agg['recall'], on_step=False, on_epoch=True, prog_bar=False, logger=True, sync_dist=True)
+                self.log('val_bl_f1', bl_agg['f1'], on_step=False, on_epoch=True, prog_bar=True, logger=True, sync_dist=True)
                 logger.info(f'validation bl detection: P {bl_agg["precision"]:.4f} R {bl_agg["recall"]:.4f} F1 {bl_agg["f1"]:.4f}')
 
         # reset metrics even if sanity checking
@@ -484,7 +490,7 @@ class BLLASegmentationModel(KrakenTrainerModule):
             three_ch = np.stack([pred_np[self.start_sep_idx],
                                  pred_np[self.end_sep_idx],
                                  pred_np[cls_idx]])
-            pred_lines = vectorize_lines(three_ch)
+            pred_lines = vectorize_lines(three_ch, device=self.device)
             cls_pred_polylines = []
             for pl in pred_lines:
                 pts = torch.tensor(pl, dtype=torch.float32)
@@ -588,7 +594,10 @@ class BLLASegmentationModel(KrakenTrainerModule):
                 self.trainer.datamodule.hparams.data_config.line_class_mapping = dict(class_mapping['baselines'])
                 self.trainer.datamodule.hparams.data_config.region_class_mapping = dict(class_mapping['regions'])
 
-            self.net.user_metadata['metrics'] = []
+            if not getattr(self.trainer, 'ckpt_path', None):
+                self.net.user_metadata['metrics'] = []
+            else:
+                self.net.user_metadata.setdefault('metrics', [])
             # store canonical (one-to-one) class mapping in model metadata for inference
             self.net.user_metadata['class_mapping'] = self.trainer.datamodule.train_set.dataset.canonical_class_mapping
 
@@ -666,50 +675,13 @@ class BLLASegmentationModel(KrakenTrainerModule):
 
     def _save_checkpoint_extras(self, checkpoint):
         self.hparams.config.spec = self.net.spec
-        checkpoint['_one_channel_mode'] = self.trainer.datamodule.train_set.dataset.im_mode
+        im_mode = self.trainer.datamodule.train_set.dataset.im_mode
+        checkpoint['_one_channel_mode'] = ('1' if im_mode == '1' else 'L') if self.net.input[1] == 1 else self.net.one_channel_mode
         checkpoint['_canonical_class_mapping'] = self.net.user_metadata['class_mapping']
 
-    def configure_callbacks(self):
-        callbacks = []
-        if self.hparams.config.quit == 'early':
-            callbacks.append(EarlyStopping(monitor='val_mean_iu',
-                                           mode='max',
-                                           patience=self.hparams.config.lag,
-                                           stopping_threshold=1.0))
-
-        return callbacks
-
-    # configuration of optimizers and learning rate schedulers
-    # --------------------------------------------------------
-    #
-    # All schedulers are created internally with a frequency of step to enable
-    # batch-wise learning rate warmup. In lr_scheduler_step() calls to the
-    # scheduler are then only performed at the end of the epoch.
     def configure_optimizers(self):
         return configure_optimizer_and_lr_scheduler(self.hparams.config,
                                                     self.net.parameters(),
                                                     len_train_set=len(self.trainer.datamodule.train_set),
-                                                    loss_tracking_mode='max')
-
-    def optimizer_step(self, epoch, batch_idx, optimizer, optimizer_closure):
-        # update params
-        optimizer.step(closure=optimizer_closure)
-
-        # linear warmup between 0 and the initial learning rate `lrate` in `warmup`
-        # steps.
-        if self.hparams.config.warmup and self.trainer.global_step < self.hparams.config.warmup:
-            lr_scale = min(1.0, float(self.trainer.global_step + 1) / self.hparams.config.warmup)
-            for pg in optimizer.param_groups:
-                pg["lr"] = lr_scale * self.hparams.config.lrate
-
-    def lr_scheduler_step(self, scheduler, metric):
-        if not self.hparams.config.warmup or self.trainer.global_step >= self.hparams.config.warmup:
-            # step OneCycleLR each batch if not in warmup phase
-            if isinstance(scheduler, lr_scheduler.OneCycleLR):
-                scheduler.step()
-            # step every other scheduler epoch-wise
-            elif self.trainer.is_last_batch:
-                if metric is None:
-                    scheduler.step()
-                else:
-                    scheduler.step(metric)
+                                                    loss_tracking_mode='max',
+                                                    world_size=self.trainer.world_size)

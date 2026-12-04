@@ -51,6 +51,18 @@ def _get_type(tags: dict, default='default') -> str:
         return default
 
 
+def _expand_padding(padding: Union[int, tuple[int, int], tuple[int, int, int, int]]) -> tuple[int, int, int, int]:
+    """
+    Expands an int, (left/right, top/bottom), or (left, top, right, bottom)
+    padding to a (left, top, right, bottom) tuple, the order `v2.Pad` uses.
+    """
+    if isinstance(padding, numbers.Number):
+        return (padding,) * 4
+    if len(padding) == 2:
+        return (padding[0], padding[1], padding[0], padding[1])
+    return tuple(padding)
+
+
 class ImageInputTransforms(transforms.Compose):
     def __init__(self,
                  batch: int,
@@ -87,6 +99,7 @@ class ImageInputTransforms(transforms.Compose):
         self._channels = channels
         self._pad = pad
         self._dtype = dtype
+        self._channel_height = False
 
         self._create_transforms()
 
@@ -99,20 +112,26 @@ class ImageInputTransforms(transforms.Compose):
             perm = (1, 0, 2)
             self._scale = (self._channels, 0)
             self._channels = 1
+            self._channel_height = True
             if self._valid_norm:
                 self._center_norm = True
             self._mode = 'L'
         elif height > 1 and width == 0 and self._channels in (1, 3):
-            perm = (0, 1, 2)
+            if self._channels != 1:
+                self._channel_height = False
+            perm = (1, 0, 2) if self._channel_height else (0, 1, 2)
             if self._valid_norm and self._channels == 1:
                 self._center_norm = True
         elif height == 0 and width > 1 and self._channels in (1, 3):
+            self._channel_height = False
             perm = (0, 1, 2)
         # fixed height and width image => bicubic scaling of the input image, disable padding
         elif height > 0 and width > 0 and self._channels in (1, 3):
+            self._channel_height = False
             perm = (0, 1, 2)
             self._pad = 0
         elif height == 0 and width == 0 and self._channels in (1, 3):
+            self._channel_height = False
             perm = (0, 1, 2)
             self._pad = 0
         else:

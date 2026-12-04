@@ -5,7 +5,7 @@ from pytest import raises
 from torch import IntTensor
 
 from kraken.lib import codec
-from kraken.lib.exceptions import KrakenEncodeException
+from kraken.lib.exceptions import KrakenCodecException, KrakenEncodeException
 
 
 class TestCodec(unittest.TestCase):
@@ -159,3 +159,34 @@ class TestCodec(unittest.TestCase):
         new_codec, del_labels = self.codecs['o2o'].merge(merge_codec)
         self.assertEqual(del_labels, {2})
         self.assertEqual(new_codec.c2l, {'a': [1]})
+
+    def test_codec_merge_shared_multilabel(self):
+        """
+        Test merging when removed multi-label sequences share labels with
+        retained sequences.
+        """
+        c1 = codec.PytorchCodec({'ab': [1, 2, 4], 'ac': [1, 3], 'cd': [1, 2, 3]})
+        c2 = codec.PytorchCodec({'cd': [1, 2, 3]})
+        new_codec, del_labels = c1.merge(c2)
+        self.assertEqual(del_labels, {4})
+        self.assertEqual(new_codec.c2l, {'cd': [1, 2, 3]})
+
+    def test_codec_add_overlap_and_duplicates(self):
+        """
+        Test that add_labels preserves existing mappings and deduplicates input.
+        """
+        new_codec = self.codecs['o2o'].add_labels('bccd')
+        self.assertEqual(new_codec.c2l, {'a': [1], 'b': [2], 'c': [3], 'd': [4]})
+
+    def test_codec_empty_and_invalid(self):
+        """
+        Test empty codec max_label=0 and rejection of invalid keys/labels.
+        """
+        empty = codec.PytorchCodec('')
+        self.assertEqual(empty.max_label, 0)
+        self.assertEqual(empty.add_labels('a').c2l, {'a': [1]})
+
+        for invalid in ({'': [1]}, {'a': []}, {'a': [0]}, {'a': [-1]}):
+            with self.subTest(invalid=invalid):
+                with raises(KrakenCodecException):
+                    codec.PytorchCodec(invalid)

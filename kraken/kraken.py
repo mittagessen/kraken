@@ -19,6 +19,7 @@ kraken.kraken
 Command line drivers for recognition functionality.
 """
 import os
+import copy
 import uuid
 import click
 import logging
@@ -44,7 +45,7 @@ from rich.markdown import Markdown
 from kraken.lib import log
 from kraken.registry import PRECISIONS
 from kraken.configs import Config, RecognitionInferenceConfig, SegmentationInferenceConfig
-from kraken.ketos.util import to_ptl_device
+from kraken.ketos.util import parse_extra_options, to_ptl_device
 
 warnings.simplefilter('ignore', UserWarning)
 
@@ -56,7 +57,7 @@ install(suppress=[click])
 
 APP_NAME = 'kraken'
 SEGMENTATION_DEFAULT_MODEL = resources.files(APP_NAME).joinpath('blla.mlmodel')
-DEFAULT_MODEL = ['en_best.mlmodel']
+DEFAULT_MODEL = 'medium.safetensors'
 
 # raise default max image size to 20k * 20k pixels
 Image.MAX_IMAGE_PIXELS = 20000 ** 2
@@ -104,8 +105,13 @@ def binarizer(threshold, zoom, escale, border, perc, range, low, high, input, ou
                 logger.info('Serializing as {} into {}'.format(ctx.meta['output_mode'], output))
                 res.save(f'{output}.png')
                 from kraken import serialization
-                fp.write(serialization.serialize([],
-                                                 image_name=f'{output}.png',
+                from kraken.containers import Segmentation
+                seg = Segmentation(type='baselines',
+                                   imagename=f'{output}.png',
+                                   text_direction='horizontal-lr',
+                                   script_detection=False,
+                                   lines=[])
+                fp.write(serialization.serialize(seg,
                                                  image_size=res.size,
                                                  template=ctx.meta['output_template'],
                                                  template_source='custom' if ctx.meta['output_mode'] == 'template' else 'native',
@@ -203,6 +209,7 @@ def recognizer(model, no_segmentation, config, linetype, input, output) -> None:
             ctx.meta['base_image'] = doc.imagename
             if doc.base_dir and config.bidi_reordering is True:
                 message(f'Setting base text direction for BiDi reordering to {doc.base_dir} (from XML input file)')
+                config = copy.copy(config)
                 config.bidi_reordering = doc.base_dir
             bounds = doc.to_container()
     try:
@@ -251,7 +258,7 @@ def recognizer(model, no_segmentation, config, linetype, input, output) -> None:
             from kraken import serialization
             fp.write(serialization.serialize(results=results,
                                              image_size=open_image(ctx.meta['base_image']).size,
-                                             writing_mode=ctx.meta['text_direction'],
+                                             writing_mode=config.text_direction,
                                              scripts=None,
                                              template=ctx.meta['output_template'],
                                              template_source='custom' if ctx.meta['output_mode'] == 'template' else 'native',
@@ -323,6 +330,7 @@ def cli(**kwargs):
     ctx.meta['precision'] = params['precision']
     ctx.meta['input_format_type'] = params['format_type'] if params['format_type'] != 'pdf' else 'image'
     ctx.meta['raise_failed'] = params['raise_on_error']
+    ctx.meta['raise_on_error'] = params['raise_on_error']
     if not params['template']:
         ctx.meta['output_mode'] = params['serializer']
         ctx.meta['output_template'] = params['serializer']
@@ -349,56 +357,51 @@ def process_pipeline(subcommands, input, batch_input, suffix, verbose, format_ty
     from threadpoolctl import threadpool_limits
 
     from kraken.containers import ProcessingStep
-    from kraken.lib.progress import KrakenProgressBar
 
     ctx = click.get_current_context()
 
     input = list(input)
     # expand batch inputs
+    if batch_input and not suffix:
+        raise click.BadOptionUsage('suffix', 'Batch input `-I/--batch-input` requires `-o/--suffix` to construct output filenames.')
     if batch_input and suffix:
         for batch_expr in batch_input:
             for in_file in glob.glob(str(Path(batch_expr).expanduser()), recursive=True):
                 input.append((Path(in_file), Path(in_file).with_suffix(suffix)))
 
-    # parse pdfs
+    # parse pdfs lazily one page at a time
     if format_type == 'pdf':
         import pyvips
 
         if not batch_input:
             logger.warning('PDF inputs not added with batch option. Manual output filename will be ignored and `-o` utilized.')
-        new_input = []
-        num_pages = 0
-        for (fpath, _) in input:
-            doc = pyvips.Image.new_from_file(fpath, dpi=300, n=-1, access="sequential")
-            if 'n-pages' in doc.get_fields():
-                num_pages += doc.get('n-pages')
 
-        with KrakenProgressBar() as progress:
-            pdf_parse_task = progress.add_task('Extracting PDF pages', total=num_pages, visible=True if not ctx.meta['verbose'] else False)
-            for (fpath, _) in input:
+        def _iter_pdf_pages(pdf_inputs):
+            for (fpath, _) in pdf_inputs:
                 try:
-                    doc = pyvips.Image.new_from_file(fpath, dpi=300, n=-1, access="sequential")
-                    if 'n-pages' not in doc.get_fields():
-                        logger.warning('{fpath} does not contain pages. Skipping.')
-                        continue
-                    n_pages = doc.get('n-pages')
-
-                    dest_dict = {'idx': -1, 'src': fpath, 'uuid': None}
-                    for i in range(0, n_pages):
-                        dest_dict['idx'] += 1
-                        dest_dict['uuid'] = f'_{uuid.uuid4()}'
-                        fd, filename = tempfile.mkstemp(suffix='.png')
-                        os.close(fd)
-                        doc = pyvips.Image.new_from_file(fpath, dpi=300, page=i, access="sequential")
-                        logger.info(f'Saving temporary image {fpath}:{dest_dict["idx"]} to {filename}')
-                        doc.write_to_file(filename)
-                        new_input.append((filename, pdf_format.format(**dest_dict) + suffix))
-                        progress.update(pdf_parse_task, advance=1)
+                    first_page = pyvips.Image.new_from_file(str(fpath), dpi=300, page=0, access='sequential')
                 except pyvips.error.Error:
-                    num_pages -= n_pages
-                    progress.update(pdf_parse_task, total=num_pages)
                     logger.warning(f'{fpath} is not a PDF file. Skipping.')
-        input = new_input
+                    continue
+                if 'n-pages' not in first_page.get_fields():
+                    logger.warning(f'{fpath} does not contain pages. Skipping.')
+                    continue
+                n_pages = first_page.get('n-pages')
+                for i in range(n_pages):
+                    dest_dict = {'idx': i, 'src': fpath, 'uuid': f'_{uuid.uuid4()}'}
+                    fd, filename = tempfile.mkstemp(suffix='.png')
+                    os.close(fd)
+                    try:
+                        page = first_page if i == 0 else pyvips.Image.new_from_file(str(fpath), dpi=300, page=i, access='sequential')
+                        logger.info(f'Saving temporary image {fpath}:{i} to {filename}')
+                        page.write_to_file(filename)
+                    except pyvips.error.Error:
+                        os.unlink(filename)
+                        logger.warning(f'Failed extracting page {i} from {fpath}. Skipping.')
+                        continue
+                    yield (filename, pdf_format.format(**dest_dict) + suffix)
+
+        input = _iter_pdf_pages(input)
         ctx.meta['steps'].insert(0, ProcessingStep(id=f'_{uuid.uuid4()}',
                                                    category='preprocessing',
                                                    description='PDF image extraction',
@@ -479,13 +482,19 @@ def binarize(ctx, threshold, zoom, escale, border, perc, range, low, high):
 @click.option('-r/-l', '--remove-hlines/--hlines', 'legacy_no_hlines')
 @click.option('-p', '--pad', 'bbox_line_padding', type=int, help='Left and right padding around lines. Only for BBox segmenter.')
 @click.option('--input-pad', 'input_padding', type=int, help='Padding to add around input image.')
+@click.option('-O', '--option', 'extra_options', multiple=True, metavar='KEY=VALUE',
+              help='Model-specific option as key=value. May be repeated. Values '
+                   'are parsed as JSON literals, unparseable values are used as '
+                   'strings. Use `kraken options MODEL_FILE` to list the options '
+                   'a model accepts.')
 def segment(ctx, **kwargs):
     """
     Segments page images into text lines.
     """
     from kraken.containers import ProcessingStep
     params = ctx.params
-    config = SegmentationInferenceConfig(**params, **ctx.meta)
+    extra_options = parse_extra_options(params['extra_options'])
+    config = SegmentationInferenceConfig(**{**ctx.meta, **params, 'extra_options': extra_options})
 
     if params['model'] and params['boxes']:
         logger.warning(f'Baseline model ({params["model"]}) given but legacy segmenter selected. Forcing to -bl.')
@@ -494,30 +503,42 @@ def segment(ctx, **kwargs):
     if params['boxes'] is False:
         if not params['model']:
             params['model'] = SEGMENTATION_DEFAULT_MODEL
-        model = Path(params['model']).expanduser()
-        ctx.meta['steps'].append(ProcessingStep(id=f'_{uuid.uuid4()}',
-                                                category='processing',
-                                                description='Baseline and region segmentation',
-                                                settings={'model': model.name,
-                                                          'text_direction': config.text_direction}))
+        model_path = Path(params['model']).expanduser()
 
         # first try to find the segmentation models by their given names, then
         # look in the kraken config folder
         locations = []
         location = None
-        search = chain([model],
-                       Path(user_data_dir('htrmopo')).rglob(str(model)) if not model.is_absolute() else (),
-                       Path(click.get_app_dir('kraken')).rglob(str(model)) if not model.is_absolute() else ())
+        search = chain([model_path],
+                       Path(user_data_dir('htrmopo')).rglob(str(model_path)) if not model_path.is_absolute() else (),
+                       Path(click.get_app_dir('kraken')).rglob(str(model_path)) if not model_path.is_absolute() else ())
         for loc in search:
             if loc.is_file():
                 location = loc
                 locations.append(loc)
                 break
         if not location:
-            raise click.BadParameter(f'No model for {model} found')
+            raise click.BadParameter(f'No model for {model_path} found')
         from kraken.tasks import SegmentationTaskModel
         model = SegmentationTaskModel.load_model(location)
+        try:
+            model.validate_extra_options(config)
+        except ValueError as e:
+            raise click.BadParameter(str(e), param_hint='option')
+        base_fields = set(vars(SegmentationInferenceConfig())) - {'extra_options'}
+        for k, v in extra_options.items():
+            if k in base_fields:
+                setattr(config, k, v)
+        ctx.meta['steps'].append(ProcessingStep(id=f'_{uuid.uuid4()}',
+                                                category='processing',
+                                                description='Baseline and region segmentation',
+                                                settings={'model': model_path.name,
+                                                          'text_direction': config.text_direction,
+                                                          'extra_options': extra_options}))
     else:
+        if extra_options:
+            raise click.BadParameter('Extra options are not supported by the legacy box segmenter.',
+                                     param_hint='option')
         model = None
         ctx.meta['steps'].append(ProcessingStep(id=f'_{uuid.uuid4()}',
                                                 category='processing',
@@ -536,6 +557,8 @@ def segment(ctx, **kwargs):
 @click.pass_context
 @click.option('-m',
               '--model',
+              default=DEFAULT_MODEL,
+              show_default=True,
               help='Path to recognition model weights.')
 @click.option('-B',
               '--batch-size',
@@ -581,6 +604,11 @@ def segment(ctx, **kwargs):
               type=click.Choice(['baselines', 'bbox']),
               help='Forces the line type used when parsing XML input. If not '
               'set the type the recognition model has been trained on is used.')
+@click.option('-O', '--option', 'extra_options', multiple=True, metavar='KEY=VALUE',
+              help='Model-specific option as key=value. May be repeated. Values '
+                   'are parsed as JSON literals, unparseable values are used as '
+                   'strings. Use `kraken options MODEL_FILE` to list the options '
+                   'a model accepts.')
 def ocr(ctx, **kwargs):
     """
     Recognizes text in line images.
@@ -588,7 +616,8 @@ def ocr(ctx, **kwargs):
     from kraken.containers import ProcessingStep
 
     params = ctx.params
-    config = RecognitionInferenceConfig(**params, **ctx.meta)
+    extra_options = parse_extra_options(params['extra_options'])
+    config = RecognitionInferenceConfig(**{**ctx.meta, **params, 'extra_options': extra_options})
 
     if ctx.meta['input_format_type'] != 'image' and params['no_segmentation']:
         raise click.BadParameter('no_segmentation mode is incompatible with page/alto inputs')
@@ -596,11 +625,12 @@ def ocr(ctx, **kwargs):
     if config.bidi_reordering and params['base_dir'] != 'auto':
         config.bidi_reordering = params['base_dir']
 
+    model_name = params['model'] or DEFAULT_MODEL
     # first we try to find the model in the absolute path, then ~/.kraken
-    model = Path(params['model']).expanduser()
-    search = chain([model],
-                   Path(user_data_dir('htrmopo')).rglob(str(model)) if not model.is_absolute() else (),
-                   Path(click.get_app_dir('kraken')).rglob(str(model)) if not model.is_absolute() else ())
+    model_path = Path(model_name).expanduser()
+    search = chain([model_path],
+                   Path(user_data_dir('htrmopo')).rglob(str(model_path)) if not model_path.is_absolute() else (),
+                   Path(click.get_app_dir('kraken')).rglob(str(model_path)) if not model_path.is_absolute() else ())
 
     location = None
     for loc in search:
@@ -608,12 +638,19 @@ def ocr(ctx, **kwargs):
             location = loc
             break
     if not location:
-        raise click.BadParameter(f'No model path for {params["model"]} found')
+        msg = f'No model path for {model_name} found'
+        if model_name == DEFAULT_MODEL:
+            msg += ('. The default multilingual PP-OCRv6 (medium) model is not installed. '
+                    'Download it with `kraken get 10.5281/zenodo.21788409` or select a model with `-m`.')
+        raise click.BadParameter(msg)
 
-    # set output mode
-    ctx.meta['text_direction'] = params['text_direction']
     from kraken.tasks import RecognitionTaskModel
     model = RecognitionTaskModel.load_model(location)
+
+    try:
+        config = model.resolve_config(config)
+    except ValueError as e:
+        raise click.BadParameter(str(e), param_hint='option')
 
     if config.linetype and model.seg_type and config.linetype != model.seg_type:
         logger.warning(f'Model trained on segmentation type {model.seg_type} will be '
@@ -625,10 +662,11 @@ def ocr(ctx, **kwargs):
                                             category='processing',
                                             description='Text line recognition',
                                             settings={'text_direction': config.text_direction,
-                                                      'models': params['model'],
+                                                      'models': model_name,
                                                       'pad': config.padding,
                                                       'linetype': linetype,
-                                                      'bidi_reordering': config.bidi_reordering}))
+                                                      'bidi_reordering': config.bidi_reordering,
+                                                      'extra_options': extra_options}))
 
     return partial(recognizer,
                    model=model,
@@ -813,6 +851,85 @@ def get(ctx, model_id):
                               callback=lambda total, advance: progress.update(download_task, total=total, advance=advance))
     model_candidates = list(filter(lambda x: x.suffix in ['.mlmodel', '.safetensors'], model_dir.iterdir()))
     message(f'Model dir: {model_dir} (model files: {", ".join(x.name for x in model_candidates)})')
+
+
+@click.command('options')
+@click.pass_context
+@click.argument('model_file', required=False, type=click.Path(exists=True, dir_okay=False, path_type=Path))
+def options_cmd(ctx, model_file):
+    """
+    Lists model-specific inference options usable with `-O`.
+
+    Without an argument the inference options of kraken and all installed
+    plugins are shown grouped by task. When a model file is given, only the
+    options accepted by the models contained in that file are shown.
+    """
+    from kraken.configs import RecognitionInferenceConfig, SegmentationInferenceConfig
+    from kraken.tasks.util import config_cls_for
+
+    task_bases = {'segmentation': SegmentationInferenceConfig,
+                  'recognition': RecognitionInferenceConfig}
+
+    def _fields(cfg_cls):
+        return {k: v for k, v in vars(cfg_cls()).items() if k != 'extra_options'}
+
+    def _render_default(value):
+        if callable(value):
+            return f'{getattr(value, "__module__", "")}.{getattr(value, "__qualname__", repr(value))}'
+        return repr(value)
+
+    def _table(title, fields):
+        table = Table(title=title, show_header=True, title_justify='left')
+        table.add_column('option', justify='left', no_wrap=True)
+        table.add_column('default', justify='left', no_wrap=False)
+        for key in sorted(fields):
+            table.add_row(key, _render_default(fields[key]))
+        return table
+
+    if model_file:
+        from kraken.models import load_models
+        try:
+            models = load_models(model_file)
+        except ValueError as e:
+            logger.error(e)
+            ctx.exit(1)
+        for task, base_cls in task_bases.items():
+            task_models = [m for m in models if task in m.model_type]
+            if not task_models:
+                continue
+            base_fields = _fields(base_cls)
+            print(_table(f'common {task} options ({base_cls.__name__})', base_fields))
+            for m in task_models:
+                try:
+                    cfg_cls = config_cls_for(m, base_cls)
+                except ValueError as e:
+                    logger.warning(e)
+                    continue
+                specific = {k: v for k, v in _fields(cfg_cls).items() if k not in base_fields}
+                if specific:
+                    print(_table(f'{type(m).__name__} options ({cfg_cls.__name__})', specific))
+                else:
+                    print(f'{type(m).__name__}: no model-specific options')
+        if (ro_models := [m for m in models if 'reading_order' in m.model_type]):
+            print(f'reading order models ({", ".join(type(m).__name__ for m in ro_models)}): no options')
+    else:
+        classes = set(task_bases.values())
+        for ep in importlib.metadata.entry_points(group='kraken.configs'):
+            try:
+                cls = ep.load()
+            except Exception as e:
+                logger.warning(f'Failed to load config entry point {ep.name}: {e}')
+                continue
+            if isinstance(cls, type) and issubclass(cls, tuple(task_bases.values())):
+                classes.add(cls)
+        for task, base_cls in task_bases.items():
+            base_fields = _fields(base_cls)
+            print(_table(f'common {task} options ({base_cls.__name__})', base_fields))
+            for cls in sorted((c for c in classes if issubclass(c, base_cls) and c is not base_cls),
+                              key=lambda c: c.__name__):
+                specific = {k: v for k, v in _fields(cls).items() if k not in base_fields}
+                if specific:
+                    print(_table(f'{cls.__name__} options', specific))
 
 
 for subcommand in sorted(importlib.metadata.entry_points(group='kraken.cli')):

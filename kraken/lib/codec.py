@@ -60,7 +60,7 @@ class PytorchCodec(object):
     """
     def __init__(self, charset: Union[dict[str, Sequence[int]], Sequence[str], str], strict=False):
         if isinstance(charset, dict):
-            self.c2l = charset
+            self.c2l = {k: list(v) for k, v in charset.items()}
         else:
             cc = Counter(charset)
             if len(cc) < len(charset):
@@ -89,6 +89,9 @@ class PytorchCodec(object):
         if len(self.l2c.keys()) != len(self.c2l.keys()):
             return False
 
+        if any(not k or not v or any(label < 1 for label in v) for k, v in self.c2l.items()):
+            return False
+
         for i, code_1 in enumerate(sorted(self.l2c.keys())):
             for j, code_2 in enumerate(sorted(self.l2c.keys())):
                 if i != j and code_1[:len(code_2)] == code_2:
@@ -99,9 +102,9 @@ class PytorchCodec(object):
     @property
     def max_label(self) -> int:
         """
-        Returns the maximum label value.
+        Returns the maximum label value, or 0 if the codec is empty.
         """
-        return max(label for labels in self.c2l.values() for label in labels)
+        return max((label for labels in self.c2l.values() for label in labels), default=0)
 
     def encode(self, s: str) -> IntTensor:
         """
@@ -220,11 +223,8 @@ class PytorchCodec(object):
         for x in rm_candidates.keys():
             c2l_cand.pop(x)
         # remove labels from candidate list that are in use for other decodings
-        rm_labels = [label for v in rm_candidates.values() for label in v]
-        for v in c2l_cand.values():
-            for label in rm_labels:
-                if label in v:
-                    rm_labels.remove(label)
+        used_labels = {label for v in c2l_cand.values() for label in v}
+        rm_labels = {label for v in rm_candidates.values() for label in v} - used_labels
         # iteratively remove labels, decrementing subsequent labels to close
         # (new) holes in the codec.
         offset_rm_labels = [v - idx for idx, v in enumerate(sorted(set(rm_labels)))]
@@ -257,10 +257,11 @@ class PytorchCodec(object):
         """
         if isinstance(charset, dict):
             c2l = self.c2l.copy()
-            c2l.update(charset)
+            c2l.update({k: list(v) for k, v in charset.items()})
         else:
             c2l = self.c2l.copy()
-            c2l.update({k: [v] for v, k in enumerate(sorted(charset), start=self.max_label + 1)})
+            new_chars = sorted(set(charset) - self.c2l.keys())
+            c2l.update({k: [v] for v, k in enumerate(new_chars, start=self.max_label + 1)})
         return PytorchCodec(c2l, self.strict)
 
     def __repr__(self):

@@ -72,7 +72,7 @@ def write_safetensors(objs: list[BaseModel], path: Union[str, PathLike]) -> Path
                         mod = getattr(mod, part)
                     old = getattr(mod, parts[-1])
                     if isinstance(old, nn.Parameter):
-                        setattr(mod, parts[-1], nn.Parameter(old.data.clone(), requires_grad=old.requires_grad))
+                        old.data = old.data.clone()
                     else:
                         mod.register_buffer(parts[-1], old.clone())
 

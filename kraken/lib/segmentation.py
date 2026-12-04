@@ -82,7 +82,7 @@ def _reading_order(lines: Sequence[tuple[slice, slice]], text_direction: Literal
         return u[0].start < v[0].start
 
     def _left_of(u, v):
-        return u[1].stop < v[1].start
+        return u[1].stop <= v[1].start
 
     def _separates(w, u, v):
         if w == u or w == v:
@@ -91,13 +91,13 @@ def _reading_order(lines: Sequence[tuple[slice, slice]], text_direction: Literal
             return 0
         if w[0].start > max(u[0].stop, v[0].stop):
             return 0
-        if w[1].start < u[1].stop and w[1].stop > v[1].start:
+        if w[1].start < min(u[1].stop, v[1].stop) and w[1].stop > max(u[1].start, v[1].start):
             return 1
         return 0
 
     if text_direction == 'rl':
         def horizontal_order(u, v):
-            return not _left_of(u, v)
+            return _left_of(v, u)
     else:
         horizontal_order = _left_of
 
@@ -106,10 +106,9 @@ def _reading_order(lines: Sequence[tuple[slice, slice]], text_direction: Literal
             if _x_overlaps(u, v):
                 if _above(u, v):
                     order[i, j] = 1
-            else:
+            elif i != j and horizontal_order(u, v):
                 if [w for w in lines if _separates(w, u, v)] == []:
-                    if horizontal_order(u, v):
-                        order[i, j] = 1
+                    order[i, j] = 1
     return order
 
 
@@ -490,7 +489,7 @@ def vectorize_regions(im: np.ndarray, threshold: float = 0.5):
         boundaries = [boundaries.boundary.simplify(10)]
     else:
         boundaries = [x.boundary.simplify(10) for x in boundaries.geoms]
-    return [np.array(x.coords, dtype=np.uint)[:, [1, 0]].tolist() for x in boundaries]
+    return [np.clip(x.coords, 0, (im.shape[0] - 1, im.shape[1] - 1)).astype(np.uint)[:, [1, 0]].tolist() for x in boundaries]
 
 
 def _rotate(image: _T_pil_or_np,
@@ -753,7 +752,7 @@ def _calc_roi(line, bounds, baselines, suppl_obj, p_dir):
     # find orthogonal (to linear regression) intersects with adjacent objects to complete roi
     env_up = _closest_intersects(ip_line, upper_bounds_intersects, side_a)
     env_bottom = _closest_intersects(ip_line, bottom_bounds_intersects, side_b)
-    return np.array(env_up, dtype='uint'), np.array(env_bottom, dtype='uint'), ip_line
+    return np.clip(env_up, 0, bounds).astype('uint'), np.clip(env_bottom, 0, bounds).astype('uint'), ip_line
 
 
 def calculate_polygonal_environment(im: Image.Image = None,
@@ -805,6 +804,8 @@ def calculate_polygonal_environment(im: Image.Image = None,
         # rescale suppl_obj
         if suppl_obj is not None:
             suppl_obj = [(np.array(bl) * scale).astype('int').tolist() for bl in suppl_obj]
+    else:
+        scale = None
 
     if im_feats is None:
         bounds = np.array(im.size, dtype=float) - 1
@@ -852,7 +853,7 @@ def calculate_polygonal_environment(im: Image.Image = None,
             polygons.append(None)
 
     if scale is not None:
-        polygons = [(np.array(pol) / scale).astype('uint').tolist() if pol is not None else None for pol in polygons]
+        polygons = [np.clip(np.array(pol) / scale, 0, (w - 1, h - 1)).astype('uint').tolist() if pol is not None else None for pol in polygons]
     return polygons
 
 
@@ -1520,25 +1521,22 @@ def extract_polygons(im: Image.Image,
                 # calculate bounding polygon destination points :
                 # diff[k, p] = baseline[k] - polygon[p]
                 poly_bl_diff = full_polygon[None, :] - baseline[:-1, None]
-                # local x coordinates of polygon points on baseline segments
-                # x[k, p] = (baseline[k] - polygon[p]) . (baseline[k+1] - baseline[k]) / |baseline[k+1] - baseline[k]|
+                # local x and signed y coordinates of polygon points on baseline segments
                 poly_bl_x = np.einsum('kpm,km->kp', poly_bl_diff, diff_bl_normed)
-                # distance to baseline segments
-                poly_bl_segdist = np.maximum(-poly_bl_x, poly_bl_x - diff_bl_norms[:, None])
-                # closest baseline segment index
-                poly_closest_bl = np.argmin((poly_bl_segdist), axis=0)
+                dx = np.maximum(0.0, np.maximum(-poly_bl_x, poly_bl_x - diff_bl_norms[:, None]))
+                dy = diff_bl_normed[:, None, 0] * poly_bl_diff[..., 1] - diff_bl_normed[:, None, 1] * poly_bl_diff[..., 0]
+                # closest baseline segment index by 2D Euclidean distance
+                poly_closest_bl = np.argmin(dx ** 2 + dy ** 2, axis=0)
                 poly_bl_x = poly_bl_x[poly_closest_bl, np.arange(l_poly)]
-                poly_bl_diff = poly_bl_diff[poly_closest_bl, np.arange(l_poly)]
-                # signed distance between polygon points and baseline segments (to get y coordinates)
-                poly_bl_y = np.cross(diff_bl_normed[poly_closest_bl], poly_bl_diff)
+                poly_bl_y = dy[poly_closest_bl, np.arange(l_poly)]
                 # final destination points
                 pol_dst_pts = np.array(
                     [cum_lens[poly_closest_bl] + poly_bl_x, poly_bl_y]
                 ).T + baseline[:1]
 
                 # extract bounding box patch
-                c_dst_min, c_dst_max = int(pol_dst_pts[:, 0].min()), int(pol_dst_pts[:, 0].max())
-                r_dst_min, r_dst_max = int(pol_dst_pts[:, 1].min()), int(pol_dst_pts[:, 1].max())
+                c_dst_min, c_dst_max = int(np.floor(pol_dst_pts[:, 0].min())), int(np.floor(pol_dst_pts[:, 0].max()))
+                r_dst_min, r_dst_max = int(np.floor(pol_dst_pts[:, 1].min())), int(np.floor(pol_dst_pts[:, 1].max()))
                 output_shape = np.around((r_dst_max - r_dst_min + 1, c_dst_max - c_dst_min + 1))
                 patch = im.crop((c_min, r_min, c_max + 1, r_max + 1))
                 # offset src points by patch shape
@@ -1570,10 +1568,8 @@ def extract_polygons(im: Image.Image,
         else:
             angle = 0
         for line in bounds.lines:
-            box = line.bbox
-            if isinstance(box, tuple):
-                box = list(box)
-            if (box < [0, 0, 0, 0] or box[::2] >= [im.size[0], im.size[0]] or box[1::2] >= [im.size[1], im.size[1]]):
-                logger.error('bbox {} is outside of image bounds {}'.format(box, im.size))
+            x0, y0, x1, y1 = line.bbox
+            if x0 < 0 or y0 < 0 or x0 >= im.width or y0 >= im.height or x1 > im.width or y1 > im.height or x0 > x1 or y0 > y1:
+                logger.error(f'bbox {line.bbox} is outside of image bounds {im.size}')
                 raise ValueError('Line outside of image bounds')
-            yield im.crop(box).rotate(angle, expand=True), line
+            yield im.crop(line.bbox).rotate(angle, expand=True), line

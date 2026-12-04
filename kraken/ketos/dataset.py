@@ -41,6 +41,10 @@ from .util import _validate_manifests
                    'polygon-dewarped line images, `bbox` extracts plain bounding '
                    'box crops. Has no effect on `path` input, which is always '
                    'extracted as bbox.')
+@click.option('--xml-split/--no-xml-split', default=False, show_default=True,
+              help='Compile explicit XML line splits into separate `{stem}_{split}{suffix}` '
+                   'shards (`train`, `validation`, `test`). Untagged and unknown-split '
+                   'lines are placed into `train`.')
 @click.option('--force-type', type=click.Choice(['bbox', 'baseline']), default=None, show_default=True,
               help='Forces the dataset type recorded in the metadata to a '
                    'specific value without changing how lines are extracted. Can '
@@ -60,7 +64,7 @@ from .util import _validate_manifests
 @click.option('--legacy-polygons', show_default=True, default=False, is_flag=True,
               help='Deprecated and ignored.')
 @click.argument('ground_truth', nargs=-1, type=click.Path(exists=True, dir_okay=False))
-def compile(ctx, output, format_type, files, linetype, force_type, skip_empty_lines,
+def compile(ctx, output, format_type, files, linetype, xml_split, force_type, skip_empty_lines,
             recordbatch_size, ground_truth, legacy_polygons):
     """
     Precompiles a binary dataset from a collection of XML files.
@@ -68,6 +72,9 @@ def compile(ctx, output, format_type, files, linetype, force_type, skip_empty_li
     from kraken.lib.progress import KrakenProgressBar
 
     from .util import message
+
+    if xml_split and format_type == 'path':
+        raise click.BadOptionUsage('xml_split', '`--xml-split` cannot be used with `-f path`.')
 
     ground_truth = list(ground_truth)
 
@@ -91,15 +98,17 @@ def compile(ctx, output, format_type, files, linetype, force_type, skip_empty_li
                 progress.start_task(extract_task)
             progress.update(extract_task, total=total, advance=advance)
 
-        arrow_dataset.build_binary_dataset(files=ground_truth,
-                                           output_file=output,
-                                           format_type=format_type,
-                                           num_workers=ctx.meta['num_workers'],
-                                           linetype=linetype,
-                                           force_type=force_type,
-                                           recordbatch_size=recordbatch_size,
-                                           skip_empty_lines=skip_empty_lines,
-                                           callback=_update_bar,
-                                           legacy_polygons=legacy_polygons)
+        written = arrow_dataset.build_binary_dataset(files=ground_truth,
+                                                     output_file=output,
+                                                     format_type=format_type,
+                                                     num_workers=ctx.meta['num_workers'],
+                                                     xml_split=xml_split,
+                                                     linetype=linetype,
+                                                     force_type=force_type,
+                                                     recordbatch_size=recordbatch_size,
+                                                     skip_empty_lines=skip_empty_lines,
+                                                     callback=_update_bar,
+                                                     legacy_polygons=legacy_polygons)
 
-    message(f'Output file written to {output}')
+    for path in written:
+        message(f'Output file written to {path}')

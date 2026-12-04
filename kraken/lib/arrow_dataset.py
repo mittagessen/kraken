@@ -24,6 +24,7 @@ import warnings
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Callable, Optional, Union
 
 import numpy as np
@@ -74,7 +75,7 @@ def _extract_line(xml_record, skip_empty_lines: bool = True):
             continue
         fp = io.BytesIO()
         line_im.save(fp, format='png')
-        lines.append({'text': line.text, 'im': fp.getvalue(), 'language': line.language})
+        lines.append((line.split, {'text': line.text, 'im': fp.getvalue(), 'language': line.language}))
     return lines, im.mode
 
 
@@ -91,7 +92,7 @@ def _extract_path_line(xml_record, skip_empty_lines: bool = True):
     fp = io.BytesIO()
     im.save(fp, format='png')
     line = {'text': xml_record['lines'][0]['text'], 'im': fp.getvalue(), 'language': None}
-    return [line], im.mode
+    return [(None, line)], im.mode
 
 
 def parse_path(path: Union[str, 'PathLike'],
@@ -125,14 +126,15 @@ def build_binary_dataset(files: Optional[list[Union[str, 'PathLike', 'Segmentati
                          output_file: Union[str, 'PathLike'] = None,
                          format_type: Literal['xml', 'alto', 'page', None] = 'xml',
                          num_workers: int = 0,
-                         ignore_splits: bool = True,
+                         ignore_splits: Optional[bool] = None,
                          random_split: Optional[tuple[float, float, float]] = None,
+                         xml_split: bool = False,
                          linetype: Optional[Literal['baselines', 'bbox']] = None,
                          force_type: Optional[Literal['kraken_recognition_bbox', 'kraken_recognition_baseline']] = None,
                          recordbatch_size: int = 100,
                          skip_empty_lines: bool = True,
                          callback: Callable[[int, int], None] = lambda chunk, lines: None,
-                         legacy_polygons: bool = False) -> None:
+                         legacy_polygons: bool = False) -> list[Path]:
     """
     Parses XML files and dumps the baseline-style line images and text into a
     binary dataset.
@@ -150,6 +152,10 @@ def build_binary_dataset(files: Optional[list[Union[str, 'PathLike', 'Segmentati
                        files.
         random_split: Serializes a random split into the dataset with the
                        proportions (train, val, test).
+        xml_split: Compiles explicit XML line splits into separate
+                   `{stem}_{split}{suffix}` Arrow shard files (`train`,
+                   `validation`, `test`). Untagged lines and lines with
+                   unknown split values are placed into `train`.
         linetype: Type of line data to extract from `xml`, `alto`, or `page`
                   sources. `baselines` extracts polygon-dewarped line images
                   (the default), `bbox` extracts plain axis-aligned bounding
@@ -175,6 +181,9 @@ def build_binary_dataset(files: Optional[list[Union[str, 'PathLike', 'Segmentati
     if legacy_polygons:
         warnings.warn('The `legacy_polygons` argument of `build_binary_dataset` is deprecated, ignored, and will be removed with kraken 8.',
                       DeprecationWarning)
+    if ignore_splits is not None:
+        warnings.warn('The `ignore_splits` argument of `build_binary_dataset` is deprecated, ignored, and will be removed with kraken 8.',
+                      DeprecationWarning)
 
     logger.info('Parsing XML files')
     extract_fn = partial(_extract_line, skip_empty_lines=skip_empty_lines)
@@ -184,7 +193,9 @@ def build_binary_dataset(files: Optional[list[Union[str, 'PathLike', 'Segmentati
         effective_linetype = linetype or 'baselines'
         parse_fn = partial(XMLPage, linetype=effective_linetype)
     elif format_type == 'path':
-        if not ignore_splits:
+        if xml_split:
+            raise ValueError('`xml_split` cannot be used with `path` format_type.')
+        if ignore_splits is False:
             logger.warning('ignore_splits is False and format_type is path. Will not serialize splits.')
         parse_fn = partial(parse_path, skip_empty_lines=skip_empty_lines)
         extract_fn = partial(_extract_path_line, skip_empty_lines=skip_empty_lines)
@@ -222,25 +233,15 @@ def build_binary_dataset(files: Optional[list[Union[str, 'PathLike', 'Segmentati
         docs = files.copy()
         logger.info(f'Got {len(docs)} preparsed files.')
 
-    logger.info('Assembling dataset alphabet.')
-    alphabet = Counter()
     num_lines = 0
     for doc in docs:
         if format_type in ['xml', 'alto', 'page', None]:
             lines = doc.lines
         elif format_type == 'path':
             lines = doc['lines']
-        for line in lines:
-            num_lines += 1
-            alphabet.update(line.text if format_type in ['xml', 'alto', 'page', None] else line['text'])
+        num_lines += len(lines)
 
     callback(0, num_lines)
-
-    for k, v in sorted(alphabet.items(), key=lambda x: x[1], reverse=True):
-        char = make_printable(k)
-        if char == k:
-            char = '\t' + char
-        logger.info(f'{char}\t{v}')
 
     if format_type == 'path':
         natural_type = 'kraken_recognition_bbox'
@@ -255,8 +256,9 @@ def build_binary_dataset(files: Optional[list[Union[str, 'PathLike', 'Segmentati
                        'will not match the actual line image content.')
     ds_type = force_type or natural_type
 
-    metadata = {'lines': {'type': ds_type,
-                          'alphabet': alphabet,
+    def _new_metadata():
+        return {'lines': {'type': ds_type,
+                          'alphabet': Counter(),
                           'text_type': 'raw',
                           'image_type': 'raw',
                           'splits': ['train', 'eval', 'test'],
@@ -266,21 +268,19 @@ def build_binary_dataset(files: Optional[list[Union[str, 'PathLike', 'Segmentati
                           'counts': Counter({'all': 0,
                                              'train': 0,
                                              'validation': 0,
-                                             'test': 0
-                                             }
-                                            ),
+                                             'test': 0}),
                           }
                 }
 
     ty = pa.struct([('text', pa.string()), ('im', pa.binary()), ('language', pa.list_(pa.string()))])
     schema = pa.schema([('lines', ty), ('train', pa.bool_()), ('validation', pa.bool_()), ('test', pa.bool_())])
 
-    def _make_record_batch(line_cache):
+    def _make_record_batch(line_cache, shard_meta):
         for line in line_cache:
             if line.get('language'):
-                metadata['lines']['languages'].update(line['language'])
+                shard_meta['lines']['languages'].update(line['language'])
         ar = pa.array(line_cache, type=ty)
-        if random_split:
+        if random_split and not xml_split:
             indices = np.random.choice(4, len(line_cache), p=(0.0,) + random_split)
         else:
             indices = np.zeros(len(line_cache))
@@ -297,7 +297,16 @@ def build_binary_dataset(files: Optional[list[Union[str, 'PathLike', 'Segmentati
         rbatch = pa.RecordBatch.from_arrays([ar, train_mask, val_mask, test_mask], schema=schema)
         return rbatch, (len(line_cache), int(sum(indices == 1)), int(sum(indices == 2)), int(sum(indices == 3)))
 
-    line_cache = []
+    out_path = Path(output_file)
+    if xml_split:
+        shard_targets = {s: out_path.with_name(f'{out_path.stem}_{s}{out_path.suffix}')
+                         for s in ('train', 'validation', 'test')}
+    else:
+        shard_targets = {'all': out_path}
+
+    shard_caches = {s: [] for s in shard_targets}
+    shard_metas = {s: _new_metadata() for s in shard_targets}
+
     logger.info('Writing lines to temporary file.')
     if num_workers and num_workers > 1:
         logger.info(f'Spinning up processing pool with {num_workers} workers.')
@@ -305,53 +314,97 @@ def build_binary_dataset(files: Optional[list[Union[str, 'PathLike', 'Segmentati
     else:
         executor = _SerialExecutor()
 
+    _mode_rank = {'1': 0, 'L': 1}
+    written_paths: list[Path] = []
+
     with tempfile.TemporaryDirectory() as tmp_output_dir, executor:
-        tmp_file = tmp_output_dir + '/dataset.arrow'
-        with pa.OSFile(tmp_file, 'wb') as sink:
-            with pa.ipc.new_file(sink, schema) as writer:
-                for page_lines, im_mode in executor.map(extract_fn, docs):
-                    if page_lines:
-                        line_cache.extend(page_lines)
-                        # comparison RGB(A) > L > 1
-                        if im_mode > metadata['lines']['im_mode']:
-                            metadata['lines']['im_mode'] = im_mode
+        tmp_files = {s: f'{tmp_output_dir}/{s}.arrow' for s in shard_targets}
+        sinks = {}
+        writers = {}
+        try:
+            if not xml_split:
+                sinks['all'] = pa.OSFile(tmp_files['all'], 'wb')
+                writers['all'] = pa.ipc.new_file(sinks['all'], schema)
 
-                    if len(line_cache) >= recordbatch_size:
-                        logger.info(f'Flushing {len(line_cache)} lines into {tmp_file}.')
-                        rbatch, counts = _make_record_batch(line_cache)
-                        metadata['lines']['counts'].update({'all': counts[0],
-                                                            'train': counts[1],
-                                                            'validation': counts[2],
-                                                            'test': counts[3]})
-                        writer.write(rbatch)
-                        callback(len(line_cache), num_lines)
-                        line_cache = []
+            def _flush_shard(shard_key):
+                cache = shard_caches[shard_key]
+                meta = shard_metas[shard_key]
+                if shard_key not in writers:
+                    sinks[shard_key] = pa.OSFile(tmp_files[shard_key], 'wb')
+                    writers[shard_key] = pa.ipc.new_file(sinks[shard_key], schema)
+                logger.info(f'Flushing {len(cache)} lines into {tmp_files[shard_key]}.')
+                rbatch, counts = _make_record_batch(cache, meta)
+                meta['lines']['counts'].update({'all': counts[0],
+                                                'train': counts[1],
+                                                'validation': counts[2],
+                                                'test': counts[3]})
+                writers[shard_key].write(rbatch)
+                callback(len(cache), num_lines)
+                cache.clear()
 
-                if line_cache:
-                    logger.info(f'Flushing last {len(line_cache)} lines into {tmp_file}.')
-                    rbatch, counts = _make_record_batch(line_cache)
-                    metadata['lines']['counts'].update({'all': counts[0],
-                                                        'train': counts[1],
-                                                        'validation': counts[2],
-                                                        'test': counts[3]})
-                    writer.write(rbatch)
-                    callback(len(line_cache), num_lines)
+            for page_lines, im_mode in executor.map(extract_fn, docs):
+                if not page_lines:
+                    continue
+                touched_shards = set()
+                for line_split, line in page_lines:
+                    if not xml_split:
+                        shard_key = 'all'
+                    elif line_split in ('validation', 'test'):
+                        shard_key = line_split
+                    else:
+                        if line_split not in (None, 'train'):
+                            logger.warning(f'Unknown split "{line_split}" encountered; assigning line to "train" split.')
+                        shard_key = 'train'
+                    if line['text']:
+                        shard_metas[shard_key]['lines']['alphabet'].update(line['text'])
+                    shard_caches[shard_key].append(line)
+                    touched_shards.add(shard_key)
 
-        logger.info('Dataset metadata')
-        logger.info(f"type: {metadata['lines']['type']}\n"
-                    f"text_type: {metadata['lines']['text_type']}\n"
-                    f"image_type: {metadata['lines']['image_type']}\n"
-                    f"splits: {metadata['lines']['splits']}\n"
-                    f"im_mode: {metadata['lines']['im_mode']}\n"
-                    f"legacy_polygons: {metadata['lines']['legacy_polygons']}\n"
-                    f"lines: {metadata['lines']['counts']}\n")
+                for shard_key in touched_shards:
+                    meta = shard_metas[shard_key]
+                    if _mode_rank.get(im_mode, 2) > _mode_rank.get(meta['lines']['im_mode'], 2):
+                        meta['lines']['im_mode'] = im_mode if im_mode in ('1', 'L') else 'RGB'
+                    if len(shard_caches[shard_key]) >= recordbatch_size:
+                        _flush_shard(shard_key)
 
-        with pa.memory_map(tmp_file, 'rb') as source:
-            logger.info(f'Rewriting output ({output_file}) to update metadata.')
-            ds = pa.ipc.open_file(source).read_all()
-            metadata['lines']['counts'] = dict(metadata['lines']['counts'])
-            metadata['lines'] = json.dumps(metadata['lines'])
-            schema = schema.with_metadata(metadata)
-            with pa.OSFile(output_file, 'wb') as sink:
-                with pa.ipc.new_file(sink, schema) as writer:
-                    writer.write(ds)
+            for shard_key in shard_targets:
+                if shard_caches[shard_key]:
+                    _flush_shard(shard_key)
+        finally:
+            for w in writers.values():
+                w.close()
+            for s in sinks.values():
+                s.close()
+
+        for shard_key, target_path in shard_targets.items():
+            if shard_key not in writers:
+                continue
+            meta = shard_metas[shard_key]
+            logger.info(f'Assembling dataset alphabet ({shard_key}).')
+            for k, v in sorted(meta['lines']['alphabet'].items(), key=lambda x: x[1], reverse=True):
+                char = make_printable(k)
+                if char == k:
+                    char = '\t' + char
+                logger.info(f'{char}\t{v}')
+
+            logger.info('Dataset metadata')
+            logger.info(f"type: {meta['lines']['type']}\n"
+                        f"text_type: {meta['lines']['text_type']}\n"
+                        f"image_type: {meta['lines']['image_type']}\n"
+                        f"splits: {meta['lines']['splits']}\n"
+                        f"im_mode: {meta['lines']['im_mode']}\n"
+                        f"legacy_polygons: {meta['lines']['legacy_polygons']}\n"
+                        f"lines: {meta['lines']['counts']}\n")
+
+            with pa.memory_map(tmp_files[shard_key], 'rb') as source:
+                logger.info(f'Rewriting output ({target_path}) to update metadata.')
+                ds = pa.ipc.open_file(source).read_all()
+                meta['lines']['counts'] = dict(meta['lines']['counts'])
+                meta['lines'] = json.dumps(meta['lines'])
+                shard_schema = schema.with_metadata(meta)
+                with pa.OSFile(str(target_path), 'wb') as sink:
+                    with pa.ipc.new_file(sink, shard_schema) as writer:
+                        writer.write(ds)
+            written_paths.append(target_path)
+
+    return written_paths

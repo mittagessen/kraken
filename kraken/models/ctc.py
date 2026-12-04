@@ -27,15 +27,13 @@ import dataclasses
 import torch.nn.functional as F
 from collections.abc import Generator
 from typing import Optional, TYPE_CHECKING
-from functools import partial
 
-from kraken.containers import ocr_record, BBoxOCRRecord, BaselineOCRRecord
+from kraken.containers import ocr_record, BBoxOCRRecord, BaselineOCRRecord, Segmentation
 from kraken.lib.dataset import ImageInputTransforms
 from kraken.lib.segmentation import extract_polygons
 
 if TYPE_CHECKING:
     from PIL import Image
-    from kraken.containers import Segmentation
 
 
 __all__ = ['CTCRecognitionInferenceMixin']
@@ -43,11 +41,57 @@ __all__ = ['CTCRecognitionInferenceMixin']
 logger = logging.getLogger(__name__)
 
 
-def _extract_line(im, segmentation, line_idx):
-    line = segmentation.lines[line_idx]
-    seg = dataclasses.replace(segmentation, lines=[line])
+def _prepare_line_tasks(im: 'Image.Image', segmentation: Segmentation):
+    if segmentation.type == 'baselines':
+        for line_idx, line in enumerate(segmentation.lines):
+            if not line.boundary or not line.baseline or len(line.baseline) < 2:
+                yield None, None, line_idx
+                continue
+            xs = [p[0] for p in line.boundary] + [p[0] for p in line.baseline]
+            ys = [p[1] for p in line.boundary] + [p[1] for p in line.baseline]
+            if min(xs) < 0 or min(ys) < 0 or max(xs) >= im.width or max(ys) >= im.height:
+                yield None, None, line_idx
+                continue
+            x0, y0 = int(min(xs)), int(min(ys))
+            x1, y1 = int(max(xs)), int(max(ys))
+            patch = im.crop((x0, y0, x1 + 1, y1 + 1))
+            shifted_line = dataclasses.replace(
+                line,
+                baseline=[(p[0] - x0, p[1] - y0) for p in line.baseline],
+                boundary=[(p[0] - x0, p[1] - y0) for p in line.boundary],
+            )
+            seg = Segmentation(type='baselines',
+                               imagename=segmentation.imagename,
+                               text_direction=segmentation.text_direction,
+                               script_detection=segmentation.script_detection,
+                               lines=[shifted_line],
+                               regions={},
+                               line_orders=[])
+            yield patch, seg, line_idx
+    else:
+        for line_idx, line in enumerate(segmentation.lines):
+            x0, y0, x1, y1 = line.bbox
+            if x0 < 0 or y0 < 0 or x0 >= im.width or y0 >= im.height or x1 > im.width or y1 > im.height or x0 > x1 or y0 > y1:
+                yield None, None, line_idx
+                continue
+            patch = im.crop((x0, y0, x1, y1))
+            shifted_line = dataclasses.replace(line, bbox=(0, 0, x1 - x0, y1 - y0))
+            seg = Segmentation(type='bbox',
+                               imagename=segmentation.imagename,
+                               text_direction=segmentation.text_direction,
+                               script_detection=segmentation.script_detection,
+                               lines=[shifted_line],
+                               regions={},
+                               line_orders=[])
+            yield patch, seg, line_idx
+
+
+def _extract_line(task):
+    patch, seg, line_idx = task
+    if patch is None:
+        return None, line_idx
     try:
-        im, _ = next(extract_polygons(im, seg))
+        im, _ = next(extract_polygons(patch, seg))
         return im, line_idx
     except ValueError:
         return None, line_idx
@@ -88,10 +132,8 @@ class CTCRecognitionInferenceMixin:
                                           valid_norm,
                                           dtype=self._m_dtype)
 
-        _exl = partial(_extract_line, im, segmentation)
-
         with self._fabric.init_tensor():
-            for im, line_idx in self._line_extraction_pool.imap_unordered(_exl, range(self._len)):
+            for im, line_idx in self._line_extraction_pool.imap_unordered(_extract_line, _prepare_line_tasks(im, segmentation)):
                 if im is None or 0 in im.size:
                     rec_results[line_idx] = _empty_record_cls('', [], [], segmentation.lines[line_idx])
                 else:
@@ -148,15 +190,15 @@ class CTCRecognitionInferenceMixin:
                     pos.append([[xmin, ymin], [xmin, ymax], [xmax, ymax], [xmax, ymin]])
                 else:
                     xmin, y, xmax, _ = segmentation.lines[lines[idx][2]].bbox
-                    ymin = y + self._scale_val(start, 0, lines[idx][1].height)
-                    ymax = y + self._scale_val(end, 0, lines[idx][1].height)
+                    ymin = y + self._scale_val(start, 0, lines[idx][1].width)
+                    ymax = y + self._scale_val(end, 0, lines[idx][1].width)
                     pos.append([[xmin, ymin], [xmax, ymin], [xmax, ymax], [xmin, ymax]])
                 conf.append(c)
             rec = BBoxOCRRecord(pred_str,
                                 pos,
                                 conf,
                                 segmentation.lines[lines[idx][2]],
-                                logits=pred if self._inf_config.return_logits else None,
+                                logits=self.outputs[idx, ..., :olen].clone() if self._inf_config.return_logits else None,
                                 image=lines[idx][1] if self._inf_config.return_line_image else None)
             if self._inf_config.bidi_reordering:
                 logger.debug('BiDi reordering record.')
@@ -220,9 +262,9 @@ class CTCRecognitionInferenceMixin:
             List of decoded sequences.
         """
         logits, olens = self.nn(line, lens)
-        probs = (logits / self._inf_config.temperature).softmax(1)
-        self.outputs = probs.detach().squeeze(2)
-        dec_seqs = [self.codec.decode(locs) for locs in self._inf_config.decoder(self.outputs, olens)]
+        self.outputs = logits.detach().squeeze(2)
+        probs = (self.outputs / self._inf_config.temperature).softmax(1)
+        dec_seqs = [self.codec.decode(locs) for locs in self._inf_config.decoder(probs, olens)]
         return dec_seqs, olens
 
     def _scale_val(self, val, min_val, max_val):

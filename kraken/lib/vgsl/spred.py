@@ -33,6 +33,7 @@ from typing import Any, TYPE_CHECKING, Optional
 from kraken.lib.util import is_bitonal
 from kraken.containers import BaselineLine, Segmentation, Region
 from kraken.lib.dataset import ImageInputTransforms
+from kraken.lib.dataset.utils import _expand_padding
 from kraken.lib.segmentation import (calculate_polygonal_environment,
                                      is_in_region, scale_polygonal_lines,
                                      scale_regions, vectorize_lines,
@@ -122,6 +123,9 @@ def vec_lines(heatmap: torch.Tensor,
             ]
     """
 
+    if not cls_map['baselines']:
+        return []
+
     st_sep = cls_map['aux']['_start_separator']
     end_sep = cls_map['aux']['_end_separator']
 
@@ -138,17 +142,18 @@ def vec_lines(heatmap: torch.Tensor,
     im_feats = gaussian_filter(sobel(scal_im), 0.5)
 
     lines = []
-    reg_pols = [geom.Polygon(x) for x in regions]
+    reg_pols = [geom.Polygon(x) for x in regions] if regions is not None else []
+    base_suppl = list(suppl_obj) if suppl_obj is not None else []
     for bl_idx in range(len(baselines)):
         bl = baselines[bl_idx]
         bl_ls = geom.LineString(bl[1])
-        suppl_obj = [x[1] for x in baselines[:bl_idx] + baselines[bl_idx + 1:]]
+        line_suppl_obj = base_suppl + [x[1] for x in baselines[:bl_idx] + baselines[bl_idx + 1:]]
         for reg_idx, reg_pol in enumerate(reg_pols):
-            if is_in_region(bl_ls, reg_pol):
-                suppl_obj.append(regions[reg_idx])
+            if reg_pol.contains(bl_ls):
+                line_suppl_obj.append(regions[reg_idx])
         pol = calculate_polygonal_environment(baselines=[bl[1]],
                                               im_feats=im_feats,
-                                              suppl_obj=suppl_obj,
+                                              suppl_obj=line_suppl_obj,
                                               topline=topline,
                                               raise_on_error=raise_on_error)
         if pol[0] is not None:
@@ -191,23 +196,14 @@ class VGSLSegmentationInference:
             regions.setdefault(reg_key, [])
             regions[reg_key].extend(reg_val)
 
-        # flatten regions for line ordering/fetch bounding regions
-        line_regs = []
-        suppl_obj = []
-        for cls, regs in _regions.items():
-            line_regs.extend(regs)
-            if rets['bounding_regions'] is not None and cls in rets['bounding_regions']:
-                suppl_obj.extend(regs)
-
-        # convert back to net scale
-        suppl_obj = scale_regions([x.boundary for x in suppl_obj], 1 / rets['scale'])
-        line_regs = scale_regions([x.boundary for x in line_regs], 1 / rets['scale'])
+        # flatten regions and convert back to net scale
+        line_regs = [reg.boundary for regs in _regions.values() for reg in regs]
+        line_regs = scale_regions(line_regs, 1 / rets['scale'])
 
         lines = vec_lines(**rets,
                           regions=line_regs,
                           text_direction=self._inf_config.text_direction,
-                          suppl_obj=suppl_obj,
-                          topline=bool(self.user_metadata.get('topline', False)),
+                          topline=self.user_metadata.get('topline', False),
                           raise_on_error=self._inf_config.raise_on_error,
                           device=self._fabric.device,
                           num_threads=self._inf_config.num_threads)
@@ -254,18 +250,12 @@ class VGSLSegmentationInference:
 
         Returns:
             A dictionary containing the heatmaps ('heatmap', torch.Tensor), class
-            map ('cls_map', dict[str, dict[str, int]]), the bounding regions for
-            polygonization purposes ('bounding_regions', list[str]), the scale
-            between the input image and the network output ('scale', float), and
-            the scaled input image to the network ('scal_im', PIL.Image.Image).
+            map ('cls_map', dict[str, dict[str, int]]), the scale between the
+            input image and the network output ('scale', float), and the scaled
+            input image to the network ('scal_im', PIL.Image.Image).
         """
         batch, channels, height, width = self.input
-        padding = self._inf_config.input_padding
-        # expand padding to 4-tuple (left, right, top, bottom)
-        if isinstance(padding, int):
-            padding = (padding,) * 4
-        elif len(padding) == 2:
-            padding = (padding[0], padding[0], padding[1], padding[1])
+        padding = _expand_padding(self._inf_config.input_padding)
 
         transforms = ImageInputTransforms(batch, height, width, channels, padding, valid_norm=False, dtype=self._m_dtype)
         tf_idx, _ = next(filter(lambda x: isinstance(x[1], v2.PILToTensor), enumerate(transforms.transforms)))
@@ -281,17 +271,14 @@ class VGSLSegmentationInference:
         o = F.interpolate(o, size=scal_im.shape)
         o = torch.sigmoid(o)
         # remove padding
-        padding = [pad if pad else None for pad in padding]
-        padding[1] = -padding[1] if padding[1] else None
-        padding[3] = -padding[3] if padding[3] else None
-        o = o[:, :, padding[2]:padding[3], padding[0]:padding[1]]
-        scal_im = scal_im[padding[2]:padding[3], padding[0]:padding[1]]
+        pad_l, pad_t, pad_r, pad_b = padding
+        o = o[:, :, pad_t:o.shape[2] - pad_b, pad_l:o.shape[3] - pad_r]
+        scal_im = scal_im[pad_t:scal_im.shape[0] - pad_b, pad_l:scal_im.shape[1] - pad_r]
 
         o = o.squeeze().cpu().float().numpy()
         scale = np.divide(im.size, o.shape[:0:-1])
 
         return {'heatmap': o,
                 'cls_map': self.user_metadata['class_mapping'],
-                'bounding_regions': self.user_metadata.get('bounding_regions', None),
                 'scale': scale,
                 'scal_im': scal_im}

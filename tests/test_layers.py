@@ -152,3 +152,16 @@ class TestLayers(unittest.TestCase):
                         self.assertTrue(b_cp[kept,].eq(mod.bias[:len(kept)]).all())
                     self.assertEqual(mod.weight.shape[0], new_size)
                     self.assertEqual(mod.bias.shape[0], new_size)
+
+    def test_maxpool_and_addition_seq_len(self):
+        """
+        Tests seq_len clamping in MaxPool and width scaling in Addition.
+        """
+        mp = layers.MaxPool((2, 4), (2, 2))
+        _, sl = mp(torch.randn(2, 4, 8, 8), seq_len=torch.tensor([2, 8]))
+        self.assertEqual(sl.tolist(), [1, 3])
+
+        add = layers.Addition(dim=3, chunk_size=4)
+        o, sl = add(torch.randn(2, 4, 4, 8), seq_len=torch.tensor([4, 8]))
+        self.assertEqual(o.shape, (2, 4, 4, 4))
+        self.assertEqual(sl.tolist(), [2, 4])

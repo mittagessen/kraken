@@ -100,8 +100,7 @@ class VGSLRecognitionTrainingConfig(TrainingConfig):
 
     Arg:
         freeze_backbone (int, defaults to 0):
-            Freezes the backbone (everything before the recurrent layers) of
-            the network for `n` iterations.
+            Freezes all layers except the final output layer for `n` iterations.
         resize (Literal['fail', 'new', 'union'], defaults to 'fail'):
     """
     def __init__(self, **kwargs):

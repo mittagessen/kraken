@@ -39,10 +39,8 @@ import torch.nn.functional as F
 
 from torchmetrics import MeanMetric
 
-from lightning.pytorch.callbacks import EarlyStopping
 from lightning.pytorch.utilities.memory import (garbage_collection_cuda,
                                                 is_oom_error)
-from torch.optim import lr_scheduler
 
 from kraken.configs import VGSLPreTrainingConfig
 from kraken.lib.vgsl import TorchVGSLModel, layers
@@ -109,6 +107,8 @@ class RecognitionPretrainModel(KrakenTrainerModule):
     _task = 'recognition'
     _model_class = TorchVGSLModel
     _config_class = VGSLPreTrainingConfig
+    _monitor = 'val_ce'
+    _monitor_mode = 'min'
 
     def __init__(self,
                  config: VGSLPreTrainingConfig,
@@ -187,15 +187,15 @@ class RecognitionPretrainModel(KrakenTrainerModule):
     def validation_step(self, batch, batch_idx):
         o = self._step(batch, batch_idx)
         if o is not None:
-            logits, targets, loss = o
+            _, _, loss = o
             self.val_ce.update(loss)
-            self.log('CE', loss, on_step=True, on_epoch=True)
 
     def on_validation_epoch_end(self):
         if not self.trainer.sanity_checking:
             ce = self.val_ce.compute()
-            logger.info(f'validation run: cross_enctropy: {ce}')
-            self.log('val_ce', ce, on_step=False, on_epoch=True, prog_bar=True, logger=True)
+            logger.info(f'validation run: cross_entropy: {ce}')
+            self.log('val_ce', ce, on_step=False, on_epoch=True, prog_bar=True, logger=True, sync_dist=True)
+            self.log('val_metric', ce, on_step=False, on_epoch=True, prog_bar=False, logger=True, sync_dist=True)
         self.val_ce.reset()
 
     def training_step(self, batch, batch_idx):
@@ -279,7 +279,8 @@ class RecognitionPretrainModel(KrakenTrainerModule):
             self._configure_net_components()
 
     def _save_checkpoint_extras(self, checkpoint):
-        checkpoint['_one_channel_mode'] = self.trainer.datamodule.train_set.dataset.im_mode
+        im_mode = self.trainer.datamodule.train_set.dataset.im_mode
+        checkpoint['_one_channel_mode'] = ('1' if im_mode == '1' else 'L') if self.net.input[1] == 1 else self.net.one_channel_mode
         checkpoint['_seg_type'] = self.trainer.datamodule.train_set.dataset.seg_type
 
     def _append_validation_metrics(self, checkpoint):
@@ -298,37 +299,5 @@ class RecognitionPretrainModel(KrakenTrainerModule):
                                                           self.wav2vec2mask.parameters(),
                                                           self.encoder.parameters()),
                                                     len_train_set=len(self.trainer.datamodule.train_set),
-                                                    loss_tracking_mode='min')
-
-    def optimizer_step(self, epoch, batch_idx, optimizer, optimizer_closure):
-        # update params
-        optimizer.step(closure=optimizer_closure)
-
-        # linear warmup between 0 and the initial learning rate `lrate` in `warmup`
-        # steps.
-        if self.hparams.config.warmup and self.trainer.global_step < self.hparams.config.warmup:
-            lr_scale = min(1.0, float(self.trainer.global_step + 1) / self.hparams.config.warmup)
-            for pg in optimizer.param_groups:
-                pg["lr"] = lr_scale * self.hparams.config.lrate
-
-    def lr_scheduler_step(self, scheduler, metric):
-        if not self.hparams.config.warmup or self.trainer.global_step >= self.hparams.config.warmup:
-            # step OneCycleLR each batch if not in warmup phase
-            if isinstance(scheduler, lr_scheduler.OneCycleLR):
-                scheduler.step()
-            # step every other scheduler epoch-wise
-            elif self.trainer.is_last_batch:
-                if metric is None:
-                    scheduler.step()
-                else:
-                    scheduler.step(metric)
-
-    def configure_callbacks(self):
-        callbacks = []
-        if self.hparams.config.quit == 'early':
-            callbacks.append(EarlyStopping(monitor='CE',
-                                           mode='min',
-                                           patience=self.hparams.config.lag,
-                                           stopping_threshold=0.0))
-
-        return callbacks
+                                                    loss_tracking_mode='min',
+                                                    world_size=self.trainer.world_size)

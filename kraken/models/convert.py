@@ -59,7 +59,11 @@ def find_checkpoint_module(path: Union[str, 'PathLike']) -> type:
     config = load_checkpoint_config(path)
     candidates = []
     for ep in importlib.metadata.entry_points(group='kraken.lightning_modules'):
-        cls = ep.load()
+        try:
+            cls = ep.load()
+        except Exception as e:
+            logger.debug(f'Lightning module entry point {ep.name} ({ep.value}) failed to load: {e}')
+            continue
         config_cls = getattr(cls, '_config_class', None)
         if config_cls is None:
             continue
@@ -113,7 +117,11 @@ def find_weights_archs(path: Union[str, 'PathLike'],
     archs = set()
     for group in groups:
         for ep in importlib.metadata.entry_points(group=group):
-            model_class = getattr(ep.load(), '_model_class', None)
+            try:
+                model_class = getattr(ep.load(), '_model_class', None)
+            except Exception as e:
+                logger.debug(f'Architecture entry point {ep.name} ({ep.value}) failed to load: {e}')
+                continue
             if model_class is not None and model_class.__name__ in model_names:
                 archs.add(ep.name)
     return archs or None

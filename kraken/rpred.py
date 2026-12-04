@@ -243,8 +243,8 @@ class mm_rpred(object):
                 xmax = coords[0] + self._scale_val(end, 0, self.box.size[0])
                 pos.append([[xmin, coords[1]], [xmin, coords[3]], [xmax, coords[3]], [xmax, coords[1]]])
             else:
-                ymin = coords[1] + self._scale_val(start, 0, self.box.size[1])
-                ymax = coords[1] + self._scale_val(end, 0, self.box.size[1])
+                ymin = coords[1] + self._scale_val(start, 0, self.box.size[0])
+                ymax = coords[1] + self._scale_val(end, 0, self.box.size[0])
                 pos.append([[coords[0], ymin], [coords[2], ymin], [coords[2], ymax], [coords[0], ymax]])
             conf.append(c)
         prediction += pred

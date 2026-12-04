@@ -16,6 +16,7 @@
 VGSL text recognition network trainer.
 """
 import re
+import copy
 import torch
 import logging
 import lightning as L
@@ -25,8 +26,6 @@ from functools import partial
 from typing import Optional, TYPE_CHECKING
 from collections import Counter
 from collections.abc import Callable
-from torch.optim import lr_scheduler
-from lightning.pytorch.callbacks import EarlyStopping
 from torchmetrics.text import CharErrorRate, WordErrorRate
 from torch.utils.data import DataLoader, Subset, random_split
 
@@ -45,7 +44,9 @@ from kraken.lib.dataset import (ArrowIPCRecognitionDataset, GroundTruthDataset,
 from kraken.lib.exceptions import KrakenEncodeException, KrakenInputException
 from kraken.lib.vgsl import TorchVGSLModel
 from kraken.train.base import KrakenTrainerModule
-from kraken.train.utils import worker_init_fn, validation_worker_init_fn, configure_optimizer_and_lr_scheduler, RecognitionTestMetrics
+from kraken.train.utils import (KrakenFreezeBackbone, RecognitionTestMetrics,
+                                configure_optimizer_and_lr_scheduler,
+                                validation_worker_init_fn, worker_init_fn)
 
 logger = logging.getLogger(__name__)
 
@@ -123,21 +124,37 @@ class VGSLRecognitionDataModule(L.LightningDataModule):
         else:
             raise ValueError(f'format_type {data_config.format_type} not in [xml, page, alto, path, binary].')
 
+        if data_config.xml_split and data_config.format_type not in ['xml', 'page', 'alto']:
+            logger.warning('XML dataset splits are enabled but using non-XML dataset files. Will be ignored.')
+            data_config.xml_split = False
+
         if training_data and evaluation_data:
-            train_set = self._build_dataset(DatasetClass, training_data, augmentation=data_config.augment)
+            train_kw = {'split_filter': 'train'} if data_config.xml_split else {}
+            val_kw = {'split_filter': 'validation'} if data_config.xml_split else {}
+            train_set = self._build_dataset(DatasetClass, training_data, augmentation=data_config.augment, **train_kw)
             self.train_set = Subset(train_set, range(len(train_set)))
-            val_set = self._build_dataset(DatasetClass, evaluation_data)
+            val_set = self._build_dataset(DatasetClass, evaluation_data, **val_kw)
             self.val_set = Subset(val_set, range(len(val_set)))
+        elif training_data and data_config.xml_split:
+            train_set = self._build_dataset(DatasetClass, training_data, augmentation=data_config.augment, split_filter='train')
+            self.train_set = Subset(train_set, range(len(train_set)))
+            val_set = self._build_dataset(DatasetClass, training_data, split_filter='validation')
+            self.val_set = Subset(val_set, range(len(val_set)))
+            logger.info(f'Found {len(self.train_set)} (train) / {len(self.val_set)} (val) samples in XML splits.')
         elif training_data:
-            train_set = self._build_dataset(DatasetClass, training_data)
+            train_set = self._build_dataset(DatasetClass, training_data, augmentation=data_config.augment)
             train_len = int(len(train_set) * data_config.partition)
             val_len = len(train_set) - train_len
             logger.info(f'No explicit validation data provided. Splitting off '
                         f'{val_len} (of {len(train_set)}) samples to validation '
                         'set. (Will disable alphabet mismatch detection.)')
-            self.train_set, self.val_set = random_split(train_set, (train_len, val_len))
+            self.train_set, val_subset = random_split(train_set, (train_len, val_len))
+            val_ds = copy.copy(train_set)
+            val_ds.aug = None
+            self.val_set = Subset(val_ds, val_subset.indices)
         elif test_data:
-            test_set = self._build_dataset(DatasetClass, test_data)
+            test_kw = {'split_filter': 'test'} if data_config.xml_split else {}
+            test_set = self._build_dataset(DatasetClass, test_data, **test_kw)
             self.test_set = Subset(test_set, range(len(test_set)))
         else:
             raise ValueError('Invalid specification of training/evaluation/test data.')
@@ -270,6 +287,7 @@ class VGSLRecognitionModel(KrakenTrainerModule):
     _config_class = VGSLRecognitionTrainingConfig
     _data_config_class = VGSLRecognitionTrainingDataConfig
     _data_module_class = VGSLRecognitionDataModule
+    _monitor = 'val_accuracy'
 
     def __init__(self,
                  config: VGSLRecognitionTrainingConfig,
@@ -389,9 +407,9 @@ class VGSLRecognitionModel(KrakenTrainerModule):
             word_accuracy = 1.0 - self.val_wer.compute()
 
             logger.info(f'validation run: total chars {self.val_cer.total} errors {self.val_cer.errors} accuracy {accuracy}')
-            self.log('val_accuracy', accuracy, on_step=False, on_epoch=True, prog_bar=True, logger=True)
-            self.log('val_word_accuracy', word_accuracy, on_step=False, on_epoch=True, prog_bar=True, logger=True)
-            self.log('val_metric', accuracy, on_step=False, on_epoch=True, prog_bar=False, logger=True)
+            self.log('val_accuracy', accuracy, on_step=False, on_epoch=True, prog_bar=True, logger=True, sync_dist=True)
+            self.log('val_word_accuracy', word_accuracy, on_step=False, on_epoch=True, prog_bar=True, logger=True, sync_dist=True)
+            self.log('val_metric', accuracy, on_step=False, on_epoch=True, prog_bar=False, logger=True, sync_dist=True)
         # reset metrics even if not sanity checking
         self.val_cer.reset()
         self.val_wer.reset()
@@ -550,7 +568,10 @@ class VGSLRecognitionModel(KrakenTrainerModule):
                 logger.warning(f'Neural network has been trained on mode {self.net.one_channel_mode} images, '
                                f'training set contains mode {train_set.im_mode} data. Consider binarizing your data.')
 
-            self.net.user_metadata['metrics'] = []
+            if not getattr(self.trainer, 'ckpt_path', None):
+                self.net.user_metadata['metrics'] = []
+            else:
+                self.net.user_metadata.setdefault('metrics', [])
             self.net.model_type = ['recognition']
 
             if not self.net.seg_type:
@@ -578,50 +599,19 @@ class VGSLRecognitionModel(KrakenTrainerModule):
 
     def _save_checkpoint_extras(self, checkpoint):
         self.hparams.config.spec = self.net.spec
-        checkpoint['_one_channel_mode'] = self.trainer.datamodule.train_set.dataset.im_mode
+        im_mode = self.trainer.datamodule.train_set.dataset.im_mode
+        checkpoint['_one_channel_mode'] = ('1' if im_mode == '1' else 'L') if self.net.input[1] == 1 else self.net.one_channel_mode
         checkpoint['_seg_type'] = self.trainer.datamodule.train_set.dataset.seg_type
 
     def configure_callbacks(self):
-        callbacks = []
-        if self.hparams.config.quit == 'early':
-            callbacks.append(EarlyStopping(monitor='val_accuracy',
-                                           mode='max',
-                                           patience=self.hparams.config.lag,
-                                           stopping_threshold=1.0))
-
+        callbacks = super().configure_callbacks()
+        if self.hparams.config.freeze_backbone > 0 and not any(isinstance(cb, KrakenFreezeBackbone) for cb in self.trainer.callbacks):
+            callbacks.append(KrakenFreezeBackbone(self.hparams.config.freeze_backbone))
         return callbacks
 
-    # configuration of optimizers and learning rate schedulers
-    # --------------------------------------------------------
-    #
-    # All schedulers are created internally with a frequency of step to enable
-    # batch-wise learning rate warmup. In lr_scheduler_step() calls to the
-    # scheduler are then only performed at the end of the epoch.
     def configure_optimizers(self):
         return configure_optimizer_and_lr_scheduler(self.hparams.config,
                                                     self.net.parameters(),
                                                     len_train_set=len(self.trainer.datamodule.train_set),
-                                                    loss_tracking_mode='max')
-
-    def optimizer_step(self, epoch, batch_idx, optimizer, optimizer_closure):
-        # update params
-        optimizer.step(closure=optimizer_closure)
-
-        # linear warmup between 0 and the initial learning rate `lrate` in `warmup`
-        # steps.
-        if self.hparams.config.warmup and self.trainer.global_step < self.hparams.config.warmup:
-            lr_scale = min(1.0, float(self.trainer.global_step + 1) / self.hparams.config.warmup)
-            for pg in optimizer.param_groups:
-                pg["lr"] = lr_scale * self.hparams.config.lrate
-
-    def lr_scheduler_step(self, scheduler, metric):
-        if not self.hparams.config.warmup or self.trainer.global_step >= self.hparams.config.warmup:
-            # step OneCycleLR each batch if not in warmup phase
-            if isinstance(scheduler, lr_scheduler.OneCycleLR):
-                scheduler.step()
-            # step every other scheduler epoch-wise
-            elif self.trainer.is_last_batch:
-                if metric is None:
-                    scheduler.step()
-                else:
-                    scheduler.step(metric)
+                                                    loss_tracking_mode='max',
+                                                    world_size=self.trainer.world_size)

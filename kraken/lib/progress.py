@@ -133,8 +133,9 @@ class KrakenTrainProgressBar(RichProgressBar):
             self._progress_stopped = False
 
     def _get_train_description(self, current_epoch: int) -> str:
+        max_epochs = self.trainer.max_epochs
         return f"stage {current_epoch}/" \
-               f"{self.trainer.max_epochs - 1 if self.trainer.max_epochs != -1 else '∞'}"
+               f"{max_epochs - 1 if max_epochs is not None and max_epochs != -1 else '∞'}"
 
 
 @dataclass

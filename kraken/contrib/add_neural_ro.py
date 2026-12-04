@@ -31,7 +31,7 @@ def cli(format_type, model, files):
 
     try:
         net = vgsl.TorchVGSLModel.load_model(model)
-        ro_model = net.aux_layers.get('ro_model')
+        ro_model = net.aux_layers['ro_model'] if 'ro_model' in net.aux_layers else None
         if ro_model is None:
             raise ValueError('No baseline reading order model found in segmentation model.')
         ro_class_mapping = ro_model.user_metadata.get('class_mapping', net.user_metadata.get('ro_class_mapping', {}))

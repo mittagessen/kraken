@@ -26,48 +26,14 @@ from threadpoolctl import threadpool_limits
 
 from kraken.registry import OPTIMIZERS, SCHEDULERS, STOPPERS
 
-from .util import (_arch_names, _expand_gt, _resolve_module_class,
-                   _load_resume_config, _user_supplied_params, _validate_manifests,
+from .util import (_NON_CONFIG_PARAMS, _arch_extra_options, _arch_names,
+                   _check_arch_options, _config_kwargs, _expand_gt,
+                   _load_resume_config, _resolve_module_class,
+                   _user_supplied_params, _validate_manifests,
                    _validate_pl_logger, message)
 
 logging.captureWarnings(True)
 logger = logging.getLogger('kraken')
-
-
-# option names on train/test that do not map to config-class fields
-_NON_CONFIG_PARAMS = frozenset({'arch', 'load', 'resume', 'ground_truth',
-                                'training_data', 'evaluation_data', 'test_data',
-                                'test_set', 'model', 'base_dir', 'pl_logger',
-                                'log_dir', 'no_legacy_polygons'})
-
-
-def _check_arch_options(ctx: click.Context,
-                        arch: str,
-                        explicit: dict,
-                        config_cls: type,
-                        data_config_cls: type) -> None:
-    """
-    Rejects explicitly set options that are not fields of the selected
-    architecture's training or data config.
-    """
-    from click.core import ParameterSource
-
-    known = set(vars(config_cls())) | set(vars(data_config_cls())) | _NON_CONFIG_PARAMS
-    for name in sorted(explicit.keys() - known):
-        opt = next((param for param in ctx.command.params if param.name == name), None)
-        flag = opt.opts[-1] if opt else name
-        hint = ' (set in the --config file)' if ctx.get_parameter_source(name) is ParameterSource.DEFAULT_MAP else ''
-        raise click.BadOptionUsage(name, f'Option {flag}{hint} is not supported by architecture {arch!r}.')
-
-
-def _config_kwargs(ctx: click.Context, explicit: dict) -> dict:
-    """
-    Builds the config class kwargs from the run-level context values plus the
-    explicitly set options, leaving everything else at the config defaults.
-    """
-    cfg_kwargs = {k: v for k, v in ctx.meta.items() if k != 'ketos_user_config'}
-    cfg_kwargs.update({k: v for k, v in explicit.items() if k not in _NON_CONFIG_PARAMS})
-    return cfg_kwargs
 
 
 @click.command('train')
@@ -129,11 +95,15 @@ def _config_kwargs(ctx: click.Context, explicit: dict) -> dict:
 @click.option('-g',
               '--gamma',
               type=float,
-              help='Decay factor for exponential, step, and reduceonplateau learning rate schedules')
+              help='Decay factor for exponential and step learning rate schedules')
 @click.option('-ss',
               '--step-size',
               type=int,
               help='Number of validation runs between learning rate decay for exponential and step LR schedules')
+@click.option('--sched-factor',
+              'rop_factor',
+              type=float,
+              help='Decay factor for reduceonplateau LR schedule.')
 @click.option('--sched-patience',
               'rop_patience',
               type=int,
@@ -176,6 +146,8 @@ def _config_kwargs(ctx: click.Context, explicit: dict) -> dict:
               help='Forces the line type of the training data. If not set the '
               'type is determined automatically: baselines for XML data, bbox '
               'for path data, and the recorded type for binary datasets.')
+@click.option('--xml-split/--no-xml-split',
+              help='Use explicit train/validation splits defined in XML files.')
 @click.option('--augment/--no-augment',
               help='Enable image augmentation')
 @click.option('--logger', 'pl_logger', type=click.Choice(['tensorboard', 'wandb']),
@@ -183,6 +155,11 @@ def _config_kwargs(ctx: click.Context, explicit: dict) -> dict:
 @click.option('--log-dir', type=click.Path(exists=True, dir_okay=True, writable=True),
               help='Path to directory where the logger will store the logs. If not set, a directory will be created in the current working directory.')
 @click.option('--legacy-polygons', is_flag=True, help='Deprecated and ignored.')
+@click.option('-O', '--option', 'extra_options', multiple=True, metavar='KEY=VALUE', show_default=False,
+              help='Architecture-specific option as key=value, setting a field '
+                   'of the training or data configuration of the selected '
+                   'architecture. May be repeated. Values are parsed as JSON '
+                   'literals, unparseable values are used as strings.')
 @click.argument('ground_truth', nargs=-1, callback=_expand_gt, type=click.Path(exists=False, dir_okay=False))
 def train(ctx, **kwargs):
     """
@@ -217,6 +194,7 @@ def train(ctx, **kwargs):
     dm_cls = module_cls._data_module_class
 
     _check_arch_options(ctx, arch, explicit, config_cls, data_config_cls)
+    explicit.update(_arch_extra_options(ctx, arch, config_cls, data_config_cls))
 
     cfg_kwargs = _config_kwargs(ctx, explicit)
 
@@ -309,10 +287,13 @@ def train(ctx, **kwargs):
                 trainer.fit(model, data_module)
     except ValueError as e:
         if e.args[0].startswith('Training data and model codec alphabets mismatch') and getattr(m_config, 'resize', 'fail') == 'fail':
-            raise click.BadOptionUsage('resize', 'Mismatched training data for loaded model. Set option `--resize` to `new` or `add`')
+            raise click.BadOptionUsage('resize', 'Mismatched training data for loaded model. Set option `--resize` to `new` or `union`')
         else:
             raise e
 
+    if not checkpoint_callback.best_model_path or checkpoint_callback.best_model_score is None:
+        logger.warning('No checkpoint was saved during training; skipping conversion to weights file.')
+        return
     score = checkpoint_callback.best_model_score.item()
     weight_path = Path(checkpoint_callback.best_model_path).with_name(f'best_{score:.4f}.{m_config.weights_format}')
     opath = convert_models([checkpoint_callback.best_model_path], weight_path, weights_format=m_config.weights_format)
@@ -341,6 +322,8 @@ def train(ctx, **kwargs):
               help='Forces the line type of the test data. If not set the type '
               'the model has been trained on is used for XML data, bbox for '
               'path data, and the recorded type for binary datasets.')
+@click.option('--xml-split/--no-xml-split',
+              help='Use explicit test split defined in XML files.')
 @click.option('--pad', 'padding', type=int, help='Left and right padding around lines')
 @click.option('--reorder/--no-reorder', 'bidi_reordering', help='Reordering of code points to display order')
 @click.option('--base-dir', type=click.Choice(['L', 'R', 'auto']), default='auto', help='Set base text '
@@ -352,6 +335,11 @@ def train(ctx, **kwargs):
 @click.option('-n', '--normalize-whitespace/--no-normalize-whitespace',
               help='Normalizes unicode whitespace')
 @click.option('--no-legacy-polygons', show_default=True, default=False, is_flag=True, help='Deprecated and ignored.')
+@click.option('-O', '--option', 'extra_options', multiple=True, metavar='KEY=VALUE', show_default=False,
+              help='Architecture-specific option as key=value, setting a field '
+                   'of the training or data configuration of the selected '
+                   'architecture. May be repeated. Values are parsed as JSON '
+                   'literals, unparseable values are used as strings.')
 @click.argument('test_set', nargs=-1, callback=_expand_gt, type=click.Path(exists=False, dir_okay=False))
 def test(ctx, **kwargs):
     """
@@ -374,6 +362,7 @@ def test(ctx, **kwargs):
     dm_cls = module_cls._data_module_class
 
     _check_arch_options(ctx, arch, explicit, config_cls, data_config_cls)
+    explicit.update(_arch_extra_options(ctx, arch, config_cls, data_config_cls))
 
     cfg_kwargs = _config_kwargs(ctx, explicit)
 
@@ -392,12 +381,13 @@ def test(ctx, **kwargs):
                             num_sanity_val_steps=0)
 
     m_config = config_cls(**cfg_kwargs)
+    model_path = model
     with trainer.init_module(empty_init=False):
-        message(f'Loading from {model}.')
-        if model.endswith('ckpt'):
-            model = module_cls.load_from_checkpoint(model, config=m_config)
+        message(f'Loading from {model_path}.')
+        if str(model_path).endswith('ckpt'):
+            model = module_cls.load_from_checkpoint(model_path, config=m_config, weights_only=False)
         else:
-            model = module_cls.load_from_weights(model, m_config)
+            model = module_cls.load_from_weights(model_path, m_config)
 
     dm_config = data_config_cls(**cfg_kwargs)
 
@@ -414,7 +404,7 @@ def test(ctx, **kwargs):
     with threadpool_limits(limits=ctx.meta['num_threads']):
         test_metrics = trainer.test(model, data_module)
 
-    rep = render_report(model=model,
+    rep = render_report(model=str(model_path),
                         chars=sum(test_metrics.character_counts.values()),
                         errors=test_metrics.num_errors,
                         char_accuracy=test_metrics.cer,

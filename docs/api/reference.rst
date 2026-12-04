@@ -36,6 +36,41 @@ kraken.train
 .. autoapimodule:: kraken.train
   :members:
 
+Plugin API
+==========
+
+kraken.models.base
+------------------
+
+.. autoapimodule:: kraken.models.base
+   :members: BaseModel, RecognitionBaseModel, SegmentationBaseModel
+
+kraken.models
+-------------
+
+.. autoapimodule:: kraken.models
+   :members: write_safetensors
+   :imported-members:
+
+kraken.configs
+--------------
+
+.. autoapimodule:: kraken.configs
+   :members: RecognitionInferenceConfig, SegmentationInferenceConfig, TrainingConfig, TrainingDataConfig, RecognitionTrainingDataConfig, SegmentationTrainingDataConfig
+   :imported-members:
+
+kraken.train.base
+-----------------
+
+.. autoapimodule:: kraken.train.base
+   :members: KrakenTrainerModule
+
+kraken.train.utils
+------------------
+
+.. autoapimodule:: kraken.train.utils
+   :members: RecognitionTestMetrics
+
 Low-Level API
 =============
 

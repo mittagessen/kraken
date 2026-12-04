@@ -202,6 +202,9 @@ class PPOCRv6Model(nn.Module, CTCRecognitionInferenceMixin, RecognitionBaseModel
                               precision=config.precision)
         self.nn = self._fabric._precision.convert_module(self.nn)
         self.nn = self._fabric.to_device(self.nn)
+        if self._inf_config.compile_config is not None and not getattr(self, '_compiled', False):
+            self.nn = torch.compile(self.nn, **self._inf_config.compile_config)
+            self._compiled = True
         self._m_dtype = next(self.parameters()).dtype
 
     @torch.inference_mode()

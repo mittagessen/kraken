@@ -13,8 +13,9 @@ from typing import TYPE_CHECKING, Union
 from kraken.lib.bidi import get_display
 from kraken.models import load_models
 from kraken.models.ctc import CTCRecognitionInferenceMixin
-from kraken.containers import Segmentation, BaselineOCRRecord
+from kraken.containers import Segmentation, BaselineOCRRecord, BBoxOCRRecord
 from kraken.configs import RecognitionInferenceConfig
+from kraken.tasks.util import resolve_inference_config, validate_extra_options
 
 if TYPE_CHECKING:
     from os import PathLike
@@ -103,41 +104,106 @@ class ForcedAlignmentTaskModel(nn.Module):
             logger.info('Forced alignment requires line images in output records. Enabling.')
             config.return_line_image = True
 
-        self.net.prepare_for_inference(config)
+        resolved_config = self.resolve_config(config)
+        resolved_config.return_logits = True
+        resolved_config.return_line_image = True
+        self.net.prepare_for_inference(resolved_config)
 
         records = []
         for idx, record in enumerate(self.net.predict(im=im, segmentation=segmentation)):
+            line = segmentation.lines[idx]
+            if record.logits is None or record.image is None or not line.text:
+                records.append(record.__class__('', [], [], line))
+                continue
             # convert text to display order
-            do_text = get_display(record.text, base_dir=config.bidi_reordering if config.bidi_reordering in ('L', 'R') else None)
+            do_text = get_display(line.text, base_dir=resolved_config.bidi_reordering if resolved_config.bidi_reordering in ('L', 'R') else None)
             # encode into labels, ignoring unencodable sequences
             labels = self.net.codec.encode(do_text).long()
 
+            if not len(labels):
+                msg = f'Could not align line {idx}. "{line.text}" contains no characters encodable by the model.'
+                if resolved_config.raise_on_error:
+                    raise ValueError(msg)
+                logger.warning(msg)
+                records.append(record.__class__('', [], [], line))
+                continue
             if record.logits.shape[-1] < 2 * len(labels):
                 logger.warning(f'Could not align line {idx}. Output sequence length {record.logits.shape[-1]} < '
-                               f'{2 * len(labels)} (length of "{record.text}" after encoding).')
-                records.append(record.__class__('', [], [], segmentation.lines[idx]))
+                               f'{2 * len(labels)} (length of "{line.text}" after encoding).')
+                records.append(record.__class__('', [], [], line))
                 continue
-            emission = record.logits.squeeze().clamp_min(torch.finfo(record.logits.dtype).tiny).log().T
+            emission = (record.logits.float().cpu() / resolved_config.temperature).log_softmax(0).T
             trellis = get_trellis(emission, labels)
-            path = backtrack(trellis, emission, labels)
-            path = merge_repeats(path, do_text)
-            pred = []
+            try:
+                path = backtrack(trellis, emission, labels)
+            except ValueError:
+                if resolved_config.raise_on_error:
+                    raise
+                logger.warning(f'Could not align line {idx}. No alignment path found.')
+                records.append(record.__class__('', [], [], line))
+                continue
+            decoded = self.net.codec.decode(merge_repeats(path, labels))
+            pred_str = ''.join(x[0] for x in decoded)
             pos = []
             conf = []
             # net_scale should stay fairly static, but in_scale changes between
             # lines so we just set it here again.
-            self.net.in_scale = record.image.width / (record.logits.shape[-1] * self.net.net_scale - 2 * config.padding)
-            for seg in path:
-                pred.append(seg.label)
-                pos.append((self.net._scale_val(seg.start, 0, record.image.width),
-                            self.net._scale_val(seg.end, 0, record.image.width)))
-                conf.append(seg.score)
-            rec = BaselineOCRRecord(pred, pos, conf, segmentation.lines[idx], display_order=True)
-            if config.bidi_reordering:
+            self.net.in_scale = record.image.width / max(record.logits.shape[-1] * self.net.net_scale - 2 * resolved_config.padding, 1.0)
+            if segmentation.type == 'baselines':
+                for _, start, end, c in decoded:
+                    pos.append((self.net._scale_val(start, 0, record.image.width),
+                                self.net._scale_val(end, 0, record.image.width)))
+                    conf.append(c)
+                rec = BaselineOCRRecord(pred_str, pos, conf, line, display_order=True)
+            else:
+                for _, start, end, c in decoded:
+                    if segmentation.text_direction.startswith('horizontal'):
+                        x, ymin, _, ymax = line.bbox
+                        xmin = x + self.net._scale_val(start, 0, record.image.width)
+                        xmax = x + self.net._scale_val(end, 0, record.image.width)
+                        pos.append([[xmin, ymin], [xmin, ymax], [xmax, ymax], [xmax, ymin]])
+                    else:
+                        xmin, y, xmax, _ = line.bbox
+                        ymin = y + self.net._scale_val(start, 0, record.image.width)
+                        ymax = y + self.net._scale_val(end, 0, record.image.width)
+                        pos.append([[xmin, ymin], [xmax, ymin], [xmax, ymax], [xmin, ymax]])
+                    conf.append(c)
+                rec = BBoxOCRRecord(pred_str, pos, conf, line, display_order=True)
+            if resolved_config.bidi_reordering:
                 logger.debug('BiDi reordering record.')
-                rec.logical_order(base_dir=config.bidi_reordering if config.bidi_reordering in ('L', 'R') else None)
+                rec = rec.logical_order(base_dir=resolved_config.bidi_reordering if resolved_config.bidi_reordering in ('L', 'R') else None)
+            else:
+                logger.debug('Emitting raw record')
+                rec = rec.display_order(None)
             records.append(rec)
         return replace(segmentation, lines=records)
+
+    def validate_extra_options(self, config_or_options) -> None:
+        """
+        Checks that all extra options are accepted by the wrapped model's
+        configuration class.
+
+        Args:
+            config_or_options: A configuration object or a plain option dict.
+
+        Raises:
+            ValueError: When an option is not a field of the model's
+            configuration class.
+        """
+        validate_extra_options([self.net], config_or_options, RecognitionInferenceConfig)
+
+    def resolve_config(self, config: RecognitionInferenceConfig) -> RecognitionInferenceConfig:
+        """
+        Rebuilds a configuration into the class declared by the wrapped model
+        (`inference_config_cls`), applying the values in the configuration's
+        `extra_options` on top.
+
+        Raises:
+            ValueError: When an extra option is not a field of the model's
+            configuration class.
+        """
+        self.validate_extra_options(config)
+        return resolve_inference_config(self.net, config, RecognitionInferenceConfig)
 
     @classmethod
     def load_model(cls, path: Union[str, 'PathLike']):
@@ -228,7 +294,7 @@ def backtrack(trellis, emission, tokens):
     return path[::-1]
 
 
-def merge_repeats(path, ground_truth):
+def merge_repeats(path, labels):
     i1, i2 = 0, 0
     segments = []
     while i1 < len(path):
@@ -236,8 +302,8 @@ def merge_repeats(path, ground_truth):
             i2 += 1
         score = sum(path[k].score for k in range(i1, i2)) / (i2 - i1)
         segments.append(
-            Segment(
-                ground_truth[path[i1].token_index],
+            (
+                int(labels[path[i1].token_index]),
                 path[i1].time_index,
                 path[i2 - 1].time_index + 1,
                 score,

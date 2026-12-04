@@ -25,8 +25,6 @@ import numpy as np
 import lightning as L
 import torch
 import torch.nn.functional as F
-from lightning.pytorch.callbacks import EarlyStopping
-from torch.optim import lr_scheduler
 from torch.utils.data import DataLoader, Subset
 from torchmetrics.aggregation import MeanMetric
 
@@ -133,6 +131,8 @@ class ROModel(KrakenTrainerModule):
     _task = 'reading_order'
     _model_class = ROMLP
     _config_class = ROTrainingConfig
+    _monitor = 'val_metric'
+    _monitor_mode = 'min'
 
     def __init__(self,
                  config: ROTrainingConfig,
@@ -247,45 +247,9 @@ class ROModel(KrakenTrainerModule):
             for k, v in set_class_mapping.items():
                 logger.info(f'  {k}\t{v}\t{self.trainer.datamodule.train_set.dataset.class_stats[k]}')
 
-    def configure_callbacks(self):
-        callbacks = []
-        if self.hparams.config.quit == 'early':
-            callbacks.append(EarlyStopping(monitor='val_metric',
-                                           mode='min',
-                                           patience=self.hparams.config.lag,
-                                           stopping_threshold=0.0))
-        return callbacks
-
-    # configuration of optimizers and learning rate schedulers
-    # --------------------------------------------------------
-    #
-    # All schedulers are created internally with a frequency of step to enable
-    # batch-wise learning rate warmup. In lr_scheduler_step() calls to the
-    # scheduler are then only performed at the end of the epoch.
     def configure_optimizers(self):
         return configure_optimizer_and_lr_scheduler(self.hparams.config,
                                                     self.net.parameters(),
-                                                    loss_tracking_mode='min')
-
-    def optimizer_step(self, epoch, batch_idx, optimizer, optimizer_closure):
-        # update params
-        optimizer.step(closure=optimizer_closure)
-
-        # linear warmup between 0 and the initial learning rate `lrate` in `warmup`
-        # steps.
-        if self.hparams.config.warmup and self.trainer.global_step < self.hparams.config.warmup:
-            lr_scale = min(1.0, float(self.trainer.global_step + 1) / self.hparams.config.warmup)
-            for pg in optimizer.param_groups:
-                pg["lr"] = lr_scale * self.hparams.config.lrate
-
-    def lr_scheduler_step(self, scheduler, metric):
-        if not self.hparams.config.warmup or self.trainer.global_step >= self.hparams.config.warmup:
-            # step OneCycleLR each batch if not in warmup phase
-            if isinstance(scheduler, lr_scheduler.OneCycleLR):
-                scheduler.step()
-            # step every other scheduler epoch-wise
-            elif self.trainer.is_last_batch:
-                if metric is None:
-                    scheduler.step()
-                else:
-                    scheduler.step(metric)
+                                                    len_train_set=len(self.trainer.datamodule.train_set),
+                                                    loss_tracking_mode='min',
+                                                    world_size=self.trainer.world_size)

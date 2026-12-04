@@ -316,3 +316,139 @@ class TestKetosArchCLI(unittest.TestCase):
         self.assertIsInstance(config, PPOCRv6RecognitionTrainingConfig)
         self.assertEqual(config.optimizer, 'AdamW+Muon')
         self.assertEqual(config.schedule, 'cosine')
+
+
+class TestKetosExtraOptions(unittest.TestCase):
+    """
+    Tests the `-O key=value` architecture-specific options of `ketos
+    train`/`ketos test`.
+    """
+    def setUp(self):
+        self.runner = CliRunner()
+
+    def test_unknown_option_rejected(self):
+        result = self.runner.invoke(ketos_cli, ['-d', 'cpu', 'train', '-O', 'lrat=0.1', 'foo.png'])
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("Option `lrat` is not supported by architecture 'vgsl'", result.output)
+        self.assertIn('Did you mean `lrate`?', result.output)
+
+    def test_foreign_option_rejected(self):
+        result = self.runner.invoke(ketos_cli, ['-d', 'cpu', 'train', '-O', 'variant=tiny', 'foo.png'])
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("Option `variant` is not supported by architecture 'vgsl'", result.output)
+
+    def test_extra_options_field_rejected(self):
+        result = self.runner.invoke(ketos_cli, ['-d', 'cpu', 'train', '-O', 'extra_options={}', 'foo.png'])
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn('Option `extra_options` is not supported', result.output)
+
+    def test_train_options_reach_configs(self):
+        from kraken.configs import VGSLRecognitionTrainingConfig
+        from kraken.train import VGSLRecognitionModel
+        seen = {}
+
+        def capture(data_config):
+            seen['data_config'] = data_config
+            raise RuntimeError('stop')
+
+        config_cls = mock.Mock(wraps=VGSLRecognitionTrainingConfig)
+        with mock.patch.object(VGSLRecognitionModel, '_data_module_class', side_effect=capture), \
+             mock.patch.object(VGSLRecognitionModel, '_config_class', config_cls):
+            result = self.runner.invoke(ketos_cli, ['-d', 'cpu', 'train',
+                                                    '-O', 'binary_dataset_split=true',
+                                                    '-O', 'cos_min_lr=1e-6',
+                                                    '--lrate', '0.1',
+                                                    '-O', 'lrate=0.5',
+                                                    str(RESOURCES / 'bw.png')])
+        self.assertIsInstance(result.exception, RuntimeError, result.output)
+        self.assertIs(seen['data_config'].binary_dataset_split, True)
+        # -O takes precedence over the dedicated flag
+        cfg_kwargs = config_cls.call_args.kwargs
+        self.assertEqual(cfg_kwargs['lrate'], 0.5)
+        self.assertEqual(cfg_kwargs['cos_min_lr'], 1e-6)
+
+    def test_test_options_reach_config(self):
+        from kraken.train import VGSLRecognitionModel
+        seen = {}
+
+        def capture(path, config=None):
+            seen['config'] = config
+            raise RuntimeError('stop')
+
+        with mock.patch.object(VGSLRecognitionModel, 'load_from_weights', side_effect=capture):
+            result = self.runner.invoke(ketos_cli, ['-d', 'cpu', 'test',
+                                                    '-m', str(RESOURCES / 'overfit.mlmodel'),
+                                                    '-O', 'freeze_backbone=3',
+                                                    '-O', 'schedule=cosine',
+                                                    'foo.png'])
+        self.assertIsInstance(result.exception, RuntimeError, result.output)
+        self.assertEqual(seen['config'].freeze_backbone, 3)
+        self.assertEqual(seen['config'].schedule, 'cosine')
+        self.assertEqual(seen['config'].extra_options, {})
+
+    def test_yaml_options_reach_configs(self):
+        from kraken.configs import VGSLRecognitionTrainingConfig
+        from kraken.train import VGSLRecognitionModel
+        seen = {}
+
+        def capture(data_config):
+            seen['data_config'] = data_config
+            raise RuntimeError('stop')
+
+        config_cls = mock.Mock(wraps=VGSLRecognitionTrainingConfig)
+        with self.runner.isolated_filesystem():
+            with open('conf.yml', 'w') as fp:
+                fp.write('train:\n  binary_dataset_split: true\n  cos_min_lr: 1.0e-6\n  freeze_backbone: 2\n')
+            with mock.patch.object(VGSLRecognitionModel, '_data_module_class', side_effect=capture), \
+                 mock.patch.object(VGSLRecognitionModel, '_config_class', config_cls):
+                result = self.runner.invoke(ketos_cli, ['-d', 'cpu', '--config', 'conf.yml', 'train',
+                                                        '-O', 'freeze_backbone=5',
+                                                        str(RESOURCES / 'bw.png')])
+        self.assertIsInstance(result.exception, RuntimeError, result.output)
+        self.assertIs(seen['data_config'].binary_dataset_split, True)
+        cfg_kwargs = config_cls.call_args.kwargs
+        self.assertEqual(cfg_kwargs['cos_min_lr'], 1e-6)
+        # -O takes precedence over the experiment file
+        self.assertEqual(cfg_kwargs['freeze_backbone'], 5)
+
+    def test_yaml_unknown_option_ignored(self):
+        with self.runner.isolated_filesystem():
+            with open('conf.yml', 'w') as fp:
+                fp.write('train:\n  lrat: 0.1\n  output: foo\n')
+            with self.assertLogs('kraken', level='WARNING') as cm:
+                result = self.runner.invoke(ketos_cli, ['-d', 'cpu', '--config', 'conf.yml', 'train', 'foo.png'])
+        self.assertNotIn('is not supported', result.output)
+        self.assertIn('Ignoring unknown configuration key "lrat" in experiment file. Did you mean "lrate"?', cm.output[0])
+        self.assertIn('Ignoring unknown configuration key "output" in experiment file. Use the option name "checkpoint_path" instead.', cm.output[1])
+
+    def test_segtrain_options_reach_configs(self):
+        from kraken.configs import BLLASegmentationTrainingConfig
+        from kraken.train import BLLASegmentationModel
+        seen = {}
+
+        def capture(data_config):
+            seen['data_config'] = data_config
+            raise RuntimeError('stop')
+
+        config_cls = mock.Mock(wraps=BLLASegmentationTrainingConfig)
+        with mock.patch.object(BLLASegmentationModel, '_data_module_class', side_effect=capture), \
+             mock.patch.object(BLLASegmentationModel, '_config_class', config_cls):
+            result = self.runner.invoke(ketos_cli, ['-d', 'cpu', 'segtrain',
+                                                    '-O', 'line_width=4',
+                                                    '-O', 'dice_weight=0',
+                                                    str(RESOURCES / 'bw.png')])
+        self.assertIsInstance(result.exception, RuntimeError, result.output)
+        self.assertEqual(seen['data_config'].line_width, 4)
+        self.assertEqual(config_cls.call_args.kwargs['dice_weight'], 0)
+
+    def test_segtrain_unknown_option_rejected(self):
+        result = self.runner.invoke(ketos_cli, ['-d', 'cpu', 'segtrain', '-O', 'lrat=0.1', 'foo.png'])
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("Option `lrat` is not supported by architecture 'blla'", result.output)
+
+    def test_segtest_unknown_option_rejected(self):
+        result = self.runner.invoke(ketos_cli, ['-d', 'cpu', 'segtest',
+                                                '-m', str(RESOURCES / 'model_small.safetensors'),
+                                                '-O', 'line_widht=4', 'foo.png'])
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn('Did you mean `line_width`?', result.output)

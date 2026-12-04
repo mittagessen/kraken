@@ -100,7 +100,6 @@ class TestReadingOrder(unittest.TestCase):
         # line0 should come before line1
         self.assertEqual(order, [0, 1], "Reading order is not as expected: {}".format(order))
 
-    @pytest.mark.xfail
     def test_order_simple_left_right_touching(self):
         """
         Two lines (as their polygonal boundaries) are already in order.
@@ -131,7 +130,6 @@ class TestReadingOrder(unittest.TestCase):
         # line1 should come before line0
         self.assertEqual(order, [1, 0], "Reading order is not as expected: {}".format(order))
 
-    @pytest.mark.xfail
     def test_order_simple_right_left_touching(self):
         """
         Two lines (as their polygonal boundaries) are in reverse RTL-order.
@@ -143,9 +141,21 @@ class TestReadingOrder(unittest.TestCase):
         """
         polygon0 = [[10, 10], [10, 20], [100, 20], [100, 10], [10, 10]]
         polygon1 = [[100, 10], [100, 20], [250, 20], [250, 10], [100, 10]]
-        order = reading_order([bbox_from_polygon(line) for line in [polygon0, polygon1]])
+        order = reading_order([bbox_from_polygon(line) for line in [polygon0, polygon1]], 'rl')
         # line1 should come before line0
         self.assertEqual(order, [1, 0], "Reading order is not as expected: {}".format(order))
+
+    def test_order_two_columns_rtl(self):
+        """
+        Multi-line right column precedes multi-line left column in RTL mode.
+        """
+        lines = [
+            BBoxLine(id='l1', bbox=(10, 10, 100, 20)),
+            BBoxLine(id='l2', bbox=(10, 30, 100, 40)),
+            BBoxLine(id='r1', bbox=(150, 10, 250, 20)),
+            BBoxLine(id='r2', bbox=(150, 30, 250, 40)),
+        ]
+        self.assertEqual(reading_order(lines, 'rl'), [2, 3, 0, 1])
 
     def test_order_real_reverse(self):
         """

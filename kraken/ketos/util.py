@@ -21,7 +21,6 @@ Command line driver helpers
 import os
 import glob
 import yaml
-import shlex
 import logging
 import difflib
 from collections import defaultdict
@@ -56,15 +55,24 @@ def _validate_pl_logger(pl_logger: Optional[str]) -> None:
             raise click.BadOptionUsage('logger', 'wandb logger needs the `wandb` package installed.')
 
 
+class _ConstantDefault:
+    """Picklable constant factory for defaultdict."""
+    def __init__(self, value):
+        self.value = value
+
+    def __call__(self):
+        return self.value
+
+
 def _create_class_map(cls_map):
     """
     Converts the list as a parameter
     """
     default = None
+    cls_map = list(cls_map)
     for idx, (cls, label) in enumerate(cls_map):
         if '*' in cls:
-            def default():  # NOQA
-                return label
+            default = _ConstantDefault(label)
             cls_map.pop(idx)
             break
     return defaultdict(default, cls_map)
@@ -79,14 +87,18 @@ def _recursive_update(a: dict[str, Any],
     for the command ``cmd`` and suggests alternatives.
     """
     valid_keys = set(a.keys())
+    # commands accepting model-specific options validate unknown keys
+    # themselves once the architecture is known.
+    accepts_extra = False
     if cmd is not None:
         for param in cmd.params:
             if param.name:
                 valid_keys.add(param.name)
+            accepts_extra |= param.name == 'extra_options'
         if isinstance(cmd, click.MultiCommand):
             valid_keys.update(cmd.list_commands(None))
     for k, v in b.items():
-        if k not in valid_keys:
+        if k not in valid_keys and not accepts_extra:
             matches = difflib.get_close_matches(k, valid_keys)
             msg = f'Ignoring unknown configuration key "{k}" in experiment file.'
             if matches:
@@ -113,10 +125,10 @@ def _load_config(ctx: click.Context,
     logger.info(f"Load configuration matching {path}")
     if path:
         try:
-            conf = yaml.safe_load(path)
+            conf = yaml.safe_load(path) or {}
             # keep the raw config so commands can tell experiment file values
             # from seeded defaults (both are ParameterSource.DEFAULT_MAP).
-            ctx.meta['ketos_user_config'] = conf or {}
+            ctx.meta['ketos_user_config'] = conf
             # Update the default_map.
             if ctx.default_map is None:
                 ctx.default_map = {}
@@ -144,6 +156,82 @@ def _user_supplied_params(ctx: click.Context) -> dict[str, Any]:
         if source in explicit_sources or (source is ParameterSource.DEFAULT_MAP and name in yaml_keys):
             explicit[name] = value
     return explicit
+
+
+# option names of the architecture-dispatched commands that do not map to
+# config-class fields
+_NON_CONFIG_PARAMS = frozenset({'arch', 'load', 'resume', 'ground_truth',
+                                'training_data', 'evaluation_data', 'test_data',
+                                'test_set', 'model', 'base_dir', 'pl_logger',
+                                'log_dir', 'no_legacy_polygons', 'extra_options'})
+
+
+def _check_arch_options(ctx: click.Context,
+                        arch: str,
+                        explicit: dict,
+                        config_cls: type,
+                        data_config_cls: type) -> None:
+    """
+    Rejects explicitly set options that are not fields of the selected
+    architecture's training or data config.
+    """
+    from click.core import ParameterSource
+
+    known = set(vars(config_cls())) | set(vars(data_config_cls())) | _NON_CONFIG_PARAMS
+    for name in sorted(explicit.keys() - known):
+        opt = next((param for param in ctx.command.params if param.name == name), None)
+        flag = opt.opts[-1] if opt else name
+        hint = ' (set in the --config file)' if ctx.get_parameter_source(name) is ParameterSource.DEFAULT_MAP else ''
+        raise click.BadOptionUsage(name, f'Option {flag}{hint} is not supported by architecture {arch!r}.')
+
+
+def _arch_extra_options(ctx: click.Context,
+                        arch: str,
+                        config_cls: type,
+                        data_config_cls: type) -> dict:
+    """
+    Collects the model-specific options of a command, i.e. the `-O key=value`
+    options and the keys in the command's section of the `--config` file that
+    are not options of the command. `-O` keys that are not fields of the
+    selected architecture's training or data config are rejected, unknown
+    experiment file keys are ignored with a warning. `-O` values take
+    precedence over the experiment file.
+    """
+    names = {param.name for param in ctx.command.params}
+    flags = {opt.lstrip('-'): param.name for param in ctx.command.params for opt in param.opts}
+    section = (ctx.meta.get('ketos_user_config') or {}).get(ctx.info_name) or {}
+    cli_options = parse_extra_options(ctx.params['extra_options'])
+    known = (set(vars(config_cls())) | set(vars(data_config_cls()))) - {'extra_options'}
+    options = {}
+    for key, value in section.items():
+        if key in names:
+            continue
+        if key in known:
+            options[key] = value
+            continue
+        msg = f'Ignoring unknown configuration key "{key}" in experiment file.'
+        if key in flags:
+            msg += f' Use the option name "{flags[key]}" instead.'
+        elif (matches := difflib.get_close_matches(key, known | names, n=1)):
+            msg += f' Did you mean "{matches[0]}"?'
+        logger.warning(msg)
+    for key in sorted(cli_options.keys() - known):
+        msg = f'Option `{key}` is not supported by architecture {arch!r}.'
+        if (matches := difflib.get_close_matches(key, known, n=1)):
+            msg += f' Did you mean `{matches[0]}`?'
+        raise click.BadParameter(msg, param_hint='option')
+    options.update(cli_options)
+    return options
+
+
+def _config_kwargs(ctx: click.Context, explicit: dict) -> dict:
+    """
+    Builds the config class kwargs from the run-level context values plus the
+    explicitly set options, leaving everything else at the config defaults.
+    """
+    cfg_kwargs = {k: v for k, v in ctx.meta.items() if k != 'ketos_user_config'}
+    cfg_kwargs.update({k: v for k, v in explicit.items() if k not in _NON_CONFIG_PARAMS})
+    return cfg_kwargs
 
 
 def _load_resume_config(path: 'PathLike',
@@ -237,25 +325,24 @@ def _resolve_module_class(ctx: click.Context,
     return _resolve_arch(task, arch)
 
 
-def _validate_merging(ctx, param, value):
+def parse_extra_options(options: tuple[str, ...]) -> dict[str, Any]:
     """
-    Maps baseline/region merging to a dict of merge structures.
+    Parses repeated `-O key=value` strings into an option dict. Values are
+    interpreted as JSON literals where possible and kept as plain strings
+    otherwise.
     """
-    if not value:
-        return None
-    merge_dict: dict[str, str] = {}
-    try:
-        for m in value:
-            lexer = shlex.shlex(m, posix=True)
-            lexer.wordchars += r'\/.+-()=^&;,.$'
-            tokens = list(lexer)
-            if len(tokens) != 3:
-                raise ValueError
-            k, _, v = tokens
-            merge_dict[v] = k  # type: ignore
-    except Exception:
-        raise click.BadParameter('Mappings must be in format target:src')
-    return merge_dict
+    import json
+
+    parsed = {}
+    for option in options:
+        key, sep, value = option.partition('=')
+        if not sep or not key:
+            raise click.BadParameter(f'Invalid extra option `{option}`. Expected format is key=value.')
+        try:
+            parsed[key] = json.loads(value)
+        except json.JSONDecodeError:
+            parsed[key] = value
+    return parsed
 
 
 def _validate_manifests(ctx, param, value):

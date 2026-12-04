@@ -68,7 +68,6 @@ def load_safetensors(path: Union[str, PathLike], tasks: Optional[Sequence[_T_tas
     """
     from torch import nn
     from safetensors import safe_open, SafetensorError
-    from safetensors.torch import load_file
     models = nn.ModuleDict()
     skipped_prefixes = []
     inst_ver = Version(importlib.metadata.version('kraken'))
@@ -102,6 +101,14 @@ def load_safetensors(path: Union[str, PathLike], tasks: Optional[Sequence[_T_tas
                     if not isinstance(model_name, str):
                         raise ValueError(f'Missing or invalid `_model` for model `{prefix}` in {path}.')
 
+                    raw_min_ver = model_data.get('_kraken_min_version')
+                    if raw_min_ver is not None:
+                        min_ver = Version(raw_min_ver)
+                        if min_ver > inst_ver:
+                            logger.warning(f'Model {prefix} in model file {path} requires minimum kraken version {min_ver} (installed {inst_ver})')
+                            skipped_prefixes.append(prefix)
+                            continue
+
                     model_args = dict(model_data)
                     model_args.pop('_tasks', None)
                     model_args.pop('_kraken_min_version', None)
@@ -121,10 +128,11 @@ def load_safetensors(path: Union[str, PathLike], tasks: Optional[Sequence[_T_tas
                     models[prefix] = model
             else:
                 raise ValueError(f'No model metadata found in {path}.')
+            skipped = tuple(p + '.' for p in skipped_prefixes)
+            state_dict = {k: f.get_tensor(k) for k in f.keys() if not k.startswith(skipped)}
     except SafetensorError as e:
         raise ValueError(f'Invalid safetensors file {path}: {e}') from e
-    
-    state_dict = load_file(path)
+
     tied_groups: dict = {}
     for name, t in models.state_dict().items():
         if t.numel() == 0:
@@ -141,8 +149,6 @@ def load_safetensors(path: Union[str, PathLike], tasks: Optional[Sequence[_T_tas
             state_dict.setdefault(name, src)
     missing, unexpected = models.load_state_dict(state_dict, strict=False)
 
-    # filter out keys belonging to models that were skipped during filtering
-    unexpected = [k for k in unexpected if not any(k.startswith(p + '.') for p in skipped_prefixes)]
     if missing or unexpected:
         raise RuntimeError(f'Error(s) in loading state_dict from {path} for {models.__class__.__name__}:\n'
                            f'    Missing key(s): {missing}\n'
@@ -225,9 +231,10 @@ def load_coreml(path: Union[str, PathLike], tasks: Optional[Sequence[_T_tasks]] 
     # construct state dict
     weights = {}
     spec = mlmodel.get_spec().neuralNetwork.layers
-    from ._coreml import _coreml_parsers
+    from ._coreml import _collect_vgsl_leaves, _coreml_parsers
+    leaves = _collect_vgsl_leaves(model.nn)
     for cml_parser in _coreml_parsers:
-        weights.update(cml_parser(spec))
+        weights.update(cml_parser(spec, leaves))
 
     try:
         model.load_state_dict(weights)

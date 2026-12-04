@@ -20,7 +20,7 @@ import multiprocessing as mp
 from collections import defaultdict
 from ctypes import c_char
 from itertools import groupby
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Union
 
 import numpy as np
 import shapely.geometry as geom
@@ -34,7 +34,7 @@ from torchvision import tv_tensors
 from torchvision.transforms import InterpolationMode
 from torchvision.transforms import v2
 
-from kraken.lib.dataset.utils import _get_type
+from kraken.lib.dataset.utils import _expand_padding, _get_type
 from kraken.lib.segmentation import scale_regions
 from kraken.lib.util import is_bitonal, open_image
 
@@ -89,7 +89,7 @@ class BaselineSet(Dataset):
     def __init__(self,
                  class_mapping: dict[str, dict[str, int]],
                  line_width: int = 4,
-                 padding: tuple[int, int, int, int] = (0, 0, 0, 0),
+                 padding: Union[int, tuple[int, int], tuple[int, int, int, int]] = (0, 0, 0, 0),
                  im_transforms: Callable[[Any], torch.Tensor] = v2.Identity(),
                  augmentation: bool = False) -> None:
         """
@@ -97,8 +97,9 @@ class BaselineSet(Dataset):
 
         Args:
             line_width: Height of the baseline in the scaled input.
-            padding: Tuple of ints containing the left/right, top/bottom
-                     padding of the input images.
+            padding: Padding of the input images, either an int, a
+                     (left/right, top/bottom) or a (left, top, right, bottom)
+                     tuple.
             augmentation: Enable/disable augmentation.
             class_mapping: class map.
         """
@@ -153,6 +154,14 @@ class BaselineSet(Dataset):
         self.transforms = im_transforms
         self.seg_type = None
         self._im_mode = mp.Value(c_char, b'1')
+
+    @property
+    def pad(self) -> tuple[int, int, int, int]:
+        return self._pad
+
+    @pad.setter
+    def pad(self, padding) -> None:
+        self._pad = _expand_padding(padding)
 
     @property
     def num_classes(self):
@@ -229,40 +238,45 @@ class BaselineSet(Dataset):
         self.imgs.append(doc.imagename)
 
     def _update_im_mode(self, im):
-        if im.shape[0] == 3:
-            im_mode = b'R'
-        elif im.shape[0] == 1:
-            im_mode = b'L'
-        else:
-            im_mode = b'R'
-        if is_bitonal(im):
-            im_mode = b'1'
-        with self._im_mode.get_lock():
-            if im_mode > self._im_mode.value:
-                logger.info(f'Upgrading "im_mode" from {self._im_mode.value} to {im_mode}')
-                self._im_mode.value = im_mode
+        candidate = b'L' if im.shape[0] == 1 else b'R'
+        if candidate > self._im_mode.value and not is_bitonal(im):
+            with self._im_mode.get_lock():
+                if candidate > self._im_mode.value:
+                    logger.info(f'Upgrading "im_mode" from {self._im_mode.value} to {candidate}')
+                    self._im_mode.value = candidate
 
     def __getitem__(self, idx):
-        if len(self.failed_samples) == len(self):
-            raise ValueError(f'All {len(self)} samples in dataset invalid.')
-        im = self.imgs[idx]
-        target = self.targets[idx]
-        if not isinstance(im, Image.Image):
-            try:
-                logger.debug(f'Attempting to load {im}')
-                im = open_image(im)
-                im, target, baselines = self.transform(im, target)
-                self._update_im_mode(im)
-                return {'image': im, 'target': target, 'baselines': baselines}
-            except Exception:
-                self.failed_samples.add(idx)
-                idx = np.random.randint(0, len(self.imgs))
-                logger.debug(traceback.format_exc())
-                logger.info(f'Failed. Replacing with sample {idx}')
-                return self[idx]
-        im, target, baselines = self.transform(im, target)
-        self._update_im_mode(im)
-        return {'image': im, 'target': target, 'baselines': baselines}
+        if idx < -len(self) or idx >= len(self):
+            raise IndexError(f'Index {idx} out of range for dataset of length {len(self)}')
+        if idx < 0:
+            idx += len(self)
+        while True:
+            if len(self.failed_samples) >= len(self):
+                raise ValueError(f'All {len(self)} samples in dataset invalid.')
+            if idx in self.failed_samples:
+                valid = [i for i in range(len(self)) if i not in self.failed_samples]
+                idx = valid[int(np.random.randint(0, len(valid)))]
+            im = self.imgs[idx]
+            target = self.targets[idx]
+            if not isinstance(im, Image.Image):
+                try:
+                    logger.debug(f'Attempting to load {im}')
+                    im = open_image(im)
+                    im, target, baselines = self.transform(im, target)
+                    self._update_im_mode(im)
+                    return {'image': im, 'target': target, 'baselines': baselines}
+                except Exception:
+                    self.failed_samples.add(idx)
+                    logger.debug(traceback.format_exc())
+                    if len(self.failed_samples) >= len(self):
+                        raise ValueError(f'All {len(self)} samples in dataset invalid.')
+                    valid = [i for i in range(len(self)) if i not in self.failed_samples]
+                    idx = valid[int(np.random.randint(0, len(valid)))]
+                    logger.info(f'Failed. Replacing with sample {idx}')
+                    continue
+            im, target, baselines = self.transform(im, target)
+            self._update_im_mode(im)
+            return {'image': im, 'target': target, 'baselines': baselines}
 
     @staticmethod
     def _get_ortho_line(lineseg, point, line_width, offset):
@@ -280,8 +294,12 @@ class BaselineSet(Dataset):
     def transform(self, image, target):
         orig_size = image.size
         image = self.transforms(image)
-        scale = (image.shape[2] - 2 * self.pad[1]) / orig_size[0]
-        t = torch.zeros((self.num_classes,) + tuple(np.subtract(image.shape[1:], (2 * self.pad[1], 2 * self.pad[0]))))
+        pad_l, pad_t, pad_r, pad_b = (0, 0, 0, 0) if getattr(self.transforms, 'pad', None) == 0 else self.pad
+        unpadded_h = image.shape[1] - pad_t - pad_b
+        unpadded_w = image.shape[2] - pad_l - pad_r
+        scale = unpadded_w / orig_size[0]
+        t_shape = (unpadded_h, unpadded_w)
+        t = np.zeros((self.num_classes,) + t_shape, dtype=np.uint8)
         start_sep_cls = self.class_mapping['aux']['_start_separator']
         end_sep_cls = self.class_mapping['aux']['_end_separator']
 
@@ -292,33 +310,34 @@ class BaselineSet(Dataset):
                 # buffer out line to desired width
                 line = [k for k, g in groupby(line)]
                 line = np.array(line) * scale
-                scaled_baselines[cls_idx].append(line.tolist())
+                scaled_baselines[cls_idx].append((line + (pad_l, pad_t)).tolist())
                 shp_line = geom.LineString(line)
                 split_offset = min(5, shp_line.length / 2)
                 line_pol = np.array(shp_line.buffer(self.line_width / 2, cap_style=2).boundary.coords, dtype=int)
-                rr, cc = polygon(line_pol[:, 1], line_pol[:, 0], shape=image.shape[1:])
+                rr, cc = polygon(line_pol[:, 1], line_pol[:, 0], shape=t_shape)
                 t[cls_idx, rr, cc] = 1
                 split_pt = shp_line.interpolate(split_offset).buffer(0.001)
                 # top
                 start_sep = np.array((split(shp_line, split_pt).geoms[0].buffer(self.line_width,
                                                                                 cap_style=3).boundary.coords), dtype=int)
-                rr_s, cc_s = polygon(start_sep[:, 1], start_sep[:, 0], shape=image.shape[1:])
+                rr_s, cc_s = polygon(start_sep[:, 1], start_sep[:, 0], shape=t_shape)
                 t[start_sep_cls, rr_s, cc_s] = 1
                 t[start_sep_cls, rr, cc] = 0
                 split_pt = shp_line.interpolate(-split_offset).buffer(0.001)
                 # top
                 end_sep = np.array((split(shp_line, split_pt).geoms[-1].buffer(self.line_width,
                                                                                cap_style=3).boundary.coords), dtype=int)
-                rr_s, cc_s = polygon(end_sep[:, 1], end_sep[:, 0], shape=image.shape[1:])
+                rr_s, cc_s = polygon(end_sep[:, 1], end_sep[:, 0], shape=t_shape)
                 t[end_sep_cls, rr_s, cc_s] = 1
                 t[end_sep_cls, rr, cc] = 0
         for cls, regions in target['regions'].items():
             cls_idx = self.class_mapping['regions'][cls]
             for region in regions:
-                region = np.array(scale_regions([region.boundary], scale)[0])
-                rr, cc = polygon(region[:, 1], region[:, 0], shape=image.shape[1:])
+                clamped = np.clip(region.boundary, 0, (orig_size[0] - 1, orig_size[1] - 1))
+                region = np.array(scale_regions([clamped], scale)[0])
+                rr, cc = polygon(region[:, 1], region[:, 0], shape=t_shape)
                 t[cls_idx, rr, cc] = 1
-        target = F.pad(t, self.pad)
+        target = F.pad(torch.from_numpy(t), (pad_l, pad_r, pad_t, pad_b))
         if self.aug:
             image, target = self.aug(image, target)
         return image, target, dict(scaled_baselines)

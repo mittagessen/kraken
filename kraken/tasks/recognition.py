@@ -12,6 +12,7 @@ from collections.abc import Generator
 from typing import TYPE_CHECKING, Union
 from kraken.models import load_models
 from kraken.configs import RecognitionInferenceConfig
+from kraken.tasks.util import resolve_inference_config, validate_extra_options
 
 if TYPE_CHECKING:
     from os import PathLike
@@ -84,8 +85,36 @@ class RecognitionTaskModel(nn.Module):
             logger.warning(f'Selected float precision {config.precision} is '
                            'fixed length 16 bit and likely to cause unstable '
                            'recogntion. Proceed with caution.')
+        config = self.resolve_config(config)
         self.net.prepare_for_inference(config)
         return self.net.predict(im=im, segmentation=segmentation)
+
+    def validate_extra_options(self, config_or_options) -> None:
+        """
+        Checks that all extra options are accepted by the wrapped model's
+        configuration class.
+
+        Args:
+            config_or_options: A configuration object or a plain option dict.
+
+        Raises:
+            ValueError: When an option is not a field of the model's
+            configuration class.
+        """
+        validate_extra_options([self.net], config_or_options, RecognitionInferenceConfig)
+
+    def resolve_config(self, config: RecognitionInferenceConfig) -> RecognitionInferenceConfig:
+        """
+        Rebuilds a configuration into the class declared by the wrapped model
+        (`inference_config_cls`), applying the values in the configuration's
+        `extra_options` on top.
+
+        Raises:
+            ValueError: When an extra option is not a field of the model's
+            configuration class.
+        """
+        self.validate_extra_options(config)
+        return resolve_inference_config(self.net, config, RecognitionInferenceConfig)
 
     @classmethod
     def load_model(cls, path: Union[str, 'PathLike']):

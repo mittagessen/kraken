@@ -32,7 +32,7 @@ is tightly integrated with kraken.
 
 The recommended way to provide training and evaluation data to kraken is
 through manifest files. A manifest is a simple text file containing a list of
-paths to image files, one per line. These manifests are passed to the ``ketos``
+paths to XML files, one per line. These manifests are passed to the ``ketos``
 training commands using the ``-t`` and ``-e`` options.
 
 Each training sample is a document image together with its XML annotation file.
@@ -165,6 +165,42 @@ position of the baseline annotation in the training data:
 The corresponding experiment file key is ``topline``: ``false`` for baseline,
 ``true`` for topline, ``null`` for centerline.
 
+Model Architectures
+-------------------
+
+kraken ships one segmentation training architecture.
+
+- ``blla`` (default) uses a VGSL network to detect text baselines and regions.
+
+There might be additional architectures available through installed plugins (see :ref:`plugin_training`).
+Run ``ketos segtrain --help`` to see the available names under ``--arch``.
+
+.. code-block:: console
+
+    $ ketos segtrain --help
+    $ ketos segtrain --arch blla -t train.lst -e val.lst
+
+To train with a plugin architecture, replace ``blla`` with its name from the help output.
+In an experiment file, set ``arch`` under ``segtrain``.
+
+Ketos detects the architecture from a recognized checkpoint or safetensors file
+passed to ``--load`` or ``--resume``.
+
+Unset options take the selected architecture's defaults.
+For shared options, ``ketos segtrain --help`` displays the defaults for ``blla``.
+
+An architecture can define custom options for training or data preparation.
+Use ``-O key=value`` on ``ketos segtrain`` to set a field of the selected architecture's training or data config.
+
+.. code-block:: console
+
+    $ ketos segtrain -O line_width=4 -t train.lst -e val.lst
+
+Values are parsed as JSON when possible and used as plain strings otherwise.
+Unknown keys cause an error.
+``-O`` takes precedence over a dedicated flag or experiment file setting for the same field.
+``ketos segtest`` evaluates BLLA models and accepts ``-O`` for fields of the BLLA training or test data config.
+
 Experiment Files
 ----------------
 
@@ -187,6 +223,7 @@ options are nested under the subcommand name:
     num_workers: 32
     num_threads: 1
     segtrain:
+      arch: blla
       # training data manifests
       training_data:
         - train.lst
@@ -227,6 +264,11 @@ options are nested under the subcommand name:
     to the ``checkpoint_path`` key, ``--sched-patience`` maps to
     ``rop_patience``, and ``--cos-max`` maps to ``cos_t_max``.
 
+Keys that do not correspond to a command line option are treated like ``-O``
+options: they set fields of the selected architecture's training or data
+configuration and cause an error if the architecture does not know them.
+``-O`` values on the command line take precedence over the experiment file.
+
 Command Line Options
 --------------------
 
@@ -235,13 +277,16 @@ segtrain
 
 .. code-block::
 
+    --arch ARCH                     Segmentation architecture family to train.
+                                    See ketos segtrain --help for available names.
     -o, --output PATH               Output checkpoint path
     --weights-format TEXT           Output weights format.
-    -s, --spec TEXT                 VGSL spec of the baseline labeling network
-    --line-width INTEGER            The height of each baseline in the target
-                                    after scaling
-    --pad INTEGER...                Padding (left/right, top/bottom) around
-                                    the page image
+    -s, --spec TEXT                 [blla] VGSL spec of the baseline labeling
+                                    network
+    --line-width INTEGER            [blla] The height of each baseline in the
+                                    target after scaling
+    --pad INTEGER...                [blla] Padding (left/right, top/bottom)
+                                    around the page image
     -i, --load PATH                 Load existing file to continue training
     --resume PATH                   Load a checkpoint to continue training
     -F, --freq FLOAT                Model saving and report generation
@@ -322,6 +367,8 @@ segtrain
                                     store the logs. If not set, a directory
                                     will be created in the current working
                                     directory.
+    -O, --option KEY=VALUE          Architecture-specific option as key=value.
+                                    May be repeated.
 
 Evaluation
 ----------

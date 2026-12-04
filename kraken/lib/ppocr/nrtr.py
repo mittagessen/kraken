@@ -27,6 +27,7 @@ import math
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 __all__ = ['NRTRHead']
 
@@ -60,7 +61,7 @@ class PositionalEncoding(nn.Module):
         self.register_buffer('pe', pe.unsqueeze(0))  # (1, max_len, dim)
 
     def forward(self, x):  # x: (B, T, dim)
-        x = x + self.pe[:, :x.shape[1]]
+        x = x + self.pe[:, :x.shape[1]].to(x.dtype)
         return self.dropout(x)
 
 
@@ -87,19 +88,25 @@ class MultiheadAttention(nn.Module):
         B, qN, _ = query.shape
         if self.self_attn:
             qkv = self.qkv(query).reshape(B, qN, 3, self.num_heads, self.head_dim).permute(2, 0, 3, 1, 4)
-            q, k, v = qkv[0], qkv[1], qkv[2]
+            q, k, v = qkv.unbind(0)
         else:
             kN = key.shape[1]
             q = self.q(query).reshape(B, qN, self.num_heads, self.head_dim).permute(0, 2, 1, 3)
             kv = self.kv(key).reshape(B, kN, 2, self.num_heads, self.head_dim).permute(2, 0, 3, 1, 4)
-            k, v = kv[0], kv[1]
-        attn = (q @ k.transpose(-2, -1)) * self.scale
+            k, v = kv.unbind(0)
         if attn_mask is not None:
-            attn = attn + attn_mask
-        if key_mask is not None:
-            attn = attn.masked_fill(~key_mask[:, None, None, :], float('-inf'))
-        attn = self.attn_drop(attn.softmax(dim=-1))
-        x = (attn @ v).transpose(1, 2).reshape(B, qN, self.embed_dim)
+            sdpa_mask = attn_mask.to(q.dtype)
+            if key_mask is not None:
+                sdpa_mask = sdpa_mask.masked_fill(~key_mask[:, None, None, :], float('-inf'))
+        elif key_mask is not None:
+            sdpa_mask = key_mask[:, None, None, :]
+        else:
+            sdpa_mask = None
+        x = F.scaled_dot_product_attention(q, k, v,
+                                           attn_mask=sdpa_mask,
+                                           dropout_p=self.attn_drop.p if self.training else 0.0,
+                                           scale=self.scale)
+        x = x.transpose(1, 2).reshape(B, qN, self.embed_dim)
         return self.out_proj(x)
 
 
@@ -173,9 +180,9 @@ class NRTRHead(nn.Module):
                 nn.init.zeros_(m.bias)
 
     @staticmethod
-    def _causal_mask(sz, device):
+    def _causal_mask(sz, device, dtype=torch.float32):
         # additive mask: 0 on/below the diagonal, -inf above
-        return torch.triu(torch.full((sz, sz), float('-inf'), device=device), diagonal=1)
+        return torch.triu(torch.full((sz, sz), float('-inf'), device=device, dtype=dtype), diagonal=1)
 
     def forward(self, feat, tgt_in, memory_mask=None):
         """
@@ -188,7 +195,7 @@ class NRTRHead(nn.Module):
         """
         memory = self.input_proj(feat.flatten(2).transpose(1, 2))  # (B, W, d_model)
         tgt = self.positional_encoding(self.embedding(tgt_in))     # (B, T, d_model)
-        mask = self._causal_mask(tgt.shape[1], tgt.device)
+        mask = self._causal_mask(tgt.shape[1], tgt.device, tgt.dtype)
         for layer in self.decoder:
             tgt = layer(tgt, memory, self_mask=mask, memory_mask=memory_mask)
         return self.tgt_word_prj(tgt)

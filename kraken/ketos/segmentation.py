@@ -25,18 +25,17 @@ from PIL import Image
 from pathlib import Path
 from collections import Counter
 
-from kraken.ketos.util import (_create_class_map, _expand_gt,
-                               _load_resume_config, _user_supplied_params,
-                               _validate_manifests, _validate_pl_logger, message)
+from kraken.ketos.util import (_NON_CONFIG_PARAMS, _arch_extra_options,
+                               _arch_names, _check_arch_options,
+                               _config_kwargs, _create_class_map, _expand_gt,
+                               _load_resume_config, _resolve_module_class,
+                               _user_supplied_params, _validate_manifests,
+                               _validate_pl_logger, message)
 
 from kraken.registry import OPTIMIZERS, SCHEDULERS, STOPPERS
 
 logging.captureWarnings(True)
 logger = logging.getLogger('kraken')
-
-_NON_CONFIG_PARAMS = frozenset({'load', 'resume', 'ground_truth',
-                                'training_data', 'evaluation_data',
-                                'pl_logger', 'log_dir'})
 
 # raise default max image size to 20k * 20k pixels
 Image.MAX_IMAGE_PIXELS = 20000 ** 2
@@ -105,14 +104,50 @@ def _build_segtest_class_diagnostics(model_mapping, dataset_mapping, dataset_sta
     return rows, mismatches
 
 
+def _print_class_summary(ds):
+    """
+    Prints the class mapping and counts of a baseline segmentation training
+    dataset.
+    """
+    from rich.console import Console
+    from rich.table import Table
+
+    canonical = ds.canonical_class_mapping
+    merged = ds.merged_classes
+
+    table = Table(title='Training Class Summary')
+    table.add_column('Category')
+    table.add_column('Class')
+    table.add_column('Label Index', justify='right')
+    table.add_column('Merged With')
+    table.add_column('Count', justify='right')
+
+    for section in ('baselines', 'regions'):
+        for cls_name, idx in canonical[section].items():
+            aliases = merged[section].get(cls_name, [])
+            merged_str = ', '.join(aliases) if aliases else ''
+            count = ds.class_stats[section].get(cls_name, 0)
+            for alias in aliases:
+                count += ds.class_stats[section].get(alias, 0)
+            table.add_row(section, cls_name, str(idx), merged_str, str(count))
+
+    Console(stderr=True).print(table)
+
+
 @click.command('segtrain')
 @click.pass_context
+@click.option('--arch', type=click.Choice(_arch_names('segmentation')), default='blla',
+              help='Segmentation architecture family to train. Auto-detected from '
+                   '--load/--resume artifacts; only needed when training from scratch. '
+                   'Defaults shown by --help for shared options are those of the blla '
+                   'family; other families apply their own defaults to any option not '
+                   'explicitly set.')
 @click.option('-o', '--output', 'checkpoint_path', type=click.Path(), default='model', help='Output checkpoint path')
 @click.option('--weights-format', default='safetensors', help='Output weights format.')
-@click.option('-s', '--spec', help='VGSL spec of the baseline labeling network')
-@click.option('--line-width', type=int, help='The height of each baseline in the target after scaling')
-@click.option('--bl-tol', type=float, help='Tolerance in pixels for baseline detection metrics')
-@click.option('--pad', 'padding', type=(int, int), help='Padding (left/right, top/bottom) around the page image')
+@click.option('-s', '--spec', help='[blla] VGSL spec of the baseline labeling network')
+@click.option('--line-width', type=int, help='[blla] The height of each baseline in the target after scaling')
+@click.option('--bl-tol', type=float, help='[blla] Tolerance in pixels for baseline detection metrics')
+@click.option('--pad', 'padding', type=(int, int), help='[blla] Padding (left/right, top/bottom) around the page image')
 @click.option('-i', '--load', type=click.Path(exists=True, readable=True), help='Load existing file to continue training')
 @click.option('--resume', type=click.Path(exists=True, readable=True), help='Load a checkpoint to continue training')
 @click.option('-F', '--freq', type=click.FLOAT,
@@ -166,11 +201,15 @@ def _build_segtest_class_diagnostics(model_mapping, dataset_mapping, dataset_sta
 @click.option('-g',
               '--gamma',
               type=float,
-              help='Decay factor for exponential, step, and reduceonplateau learning rate schedules')
+              help='Decay factor for exponential and step learning rate schedules')
 @click.option('-ss',
               '--step-size',
               type=float,
               help='Number of validation runs between learning rate decay for exponential and step LR schedules')
+@click.option('--sched-factor',
+              'rop_factor',
+              type=float,
+              help='Decay factor for reduceonplateau LR schedule.')
 @click.option('--sched-patience',
               'rop_patience',
               type=int,
@@ -217,7 +256,7 @@ def _build_segtest_class_diagnostics(model_mapping, dataset_mapping, dataset_sta
 @click.option('--dice-weight',
               default=0.5,
               type=float,
-              help='Weight for Dice loss on all channels (0 to disable).')
+              help='[blla] Weight for Dice loss on all channels (0 to disable).')
 @click.option('--logger',
               'pl_logger',
               type=click.Choice(['tensorboard', 'wandb']),
@@ -225,62 +264,78 @@ def _build_segtest_class_diagnostics(model_mapping, dataset_mapping, dataset_sta
 @click.option('--log-dir',
               type=click.Path(exists=True, dir_okay=True, writable=True),
               help='Path to directory where the logger will store the logs. If not set, a directory will be created in the current working directory.')
+@click.option('-O', '--option', 'extra_options', multiple=True, metavar='KEY=VALUE', show_default=False,
+              help='Architecture-specific option as key=value, setting a field '
+                   'of the training or data configuration of the selected '
+                   'architecture. May be repeated. Values are parsed as JSON '
+                   'literals, unparseable values are used as strings.')
 @click.option('--line-class-mapping', type=click.UNPROCESSED, hidden=True)
 @click.option('--region-class-mapping', type=click.UNPROCESSED, hidden=True)
 @click.argument('ground_truth', nargs=-1, callback=_expand_gt, type=click.Path(exists=False, dir_okay=False))
 def segtrain(ctx, **kwargs):
     """
-    Trains a baseline labeling model for layout analysis
+    Trains a layout analysis model.
+
+    The architecture is selected with `--arch`. Options left unset take the
+    selected architecture's defaults.
     """
+    p = ctx.params
     explicit = _user_supplied_params(ctx)
-    params = ctx.meta.copy()
-    params.update(ctx.params)
-    resume = params.pop('resume', None)
-    load = params.pop('load', None)
-    training_data = params.pop('training_data', [])
-    ground_truth = list(params.pop('ground_truth', []))
+
+    resume = p['resume']
+    load = p['load']
 
     if sum(map(bool, [resume, load])) > 1:
         raise click.BadOptionUsage('load', 'load/resume options are mutually exclusive.')
 
-    _validate_pl_logger(params.get('pl_logger'))
-
-    # parse line_class_mapping from list into dictionary
-    if isinstance(line_cls_map := params.get('line_class_mapping'), list):
-        params['line_class_mapping'] = _create_class_map(line_cls_map)
-    if isinstance(region_cls_map := params.get('region_class_mapping'), list):
-        params['region_class_mapping'] = _create_class_map(region_cls_map)
+    _validate_pl_logger(p['pl_logger'])
 
     from threadpoolctl import threadpool_limits
     from lightning.pytorch.callbacks import ModelCheckpoint
 
     from kraken.lib import vgsl  # NOQA
-    from kraken.train import (KrakenTrainer, BLLASegmentationDataModule,
-                              BLLASegmentationModel)
+    from kraken.train import KrakenTrainer
     from kraken.train.utils import KrakenOnExceptionCheckpoint
-    from kraken.configs import BLLASegmentationTrainingConfig, BLLASegmentationTrainingDataConfig
     from kraken.models.convert import convert_models
 
-    # disable automatic partition when given evaluation set explicitly
-    if params['evaluation_data']:
-        params['partition'] = 1
+    module_cls = _resolve_module_class(ctx, explicit, 'segmentation', artifact=resume or load)
+    arch = module_cls._arch
+    config_cls = module_cls._config_class
+    data_config_cls = module_cls._data_config_class
+    dm_cls = module_cls._data_module_class
+
+    _check_arch_options(ctx, arch, explicit, config_cls, data_config_cls)
+    explicit.update(_arch_extra_options(ctx, arch, config_cls, data_config_cls))
+
+    cfg_kwargs = _config_kwargs(ctx, explicit)
+
+    # parse class mappings from lists into dictionaries
+    for key in ('line_class_mapping', 'region_class_mapping'):
+        if isinstance(cfg_kwargs.get(key), list):
+            cfg_kwargs[key] = _create_class_map(cfg_kwargs[key])
 
     # merge training_data into ground_truth list
-    if training_data:
-        ground_truth.extend(training_data)
-
-    params['training_data'] = ground_truth
+    ground_truth = list(p['ground_truth'])
+    if p['training_data']:
+        ground_truth.extend(p['training_data'])
 
     if len(ground_truth) == 0 and not resume:
         raise click.UsageError('No training data was provided to the train command. Use `-t` or the `ground_truth` argument.')
 
+    cfg_kwargs['training_data'] = ground_truth
+
+    # disable automatic partition when given evaluation set explicitly
+    if p['evaluation_data']:
+        cfg_kwargs['evaluation_data'] = p['evaluation_data']
+        cfg_kwargs['partition'] = 1
+
     if resume:
-        m_config, ignored = _load_resume_config(resume, explicit, params)
+        m_config, ignored = _load_resume_config(resume, explicit, cfg_kwargs)
         if ignored := sorted(ignored - _NON_CONFIG_PARAMS):
             logger.warning(f'Resuming from a checkpoint restores its data configuration; explicitly set data options {ignored} are ignored.')
     else:
-        dm_config = BLLASegmentationTrainingDataConfig(**params)
-        m_config = BLLASegmentationTrainingConfig(**params)
+        dm_config = data_config_cls(**cfg_kwargs)
+        m_config = config_cls(**cfg_kwargs)
 
     if m_config.freq > 1:
         val_check_interval = {'check_val_every_n_epoch': int(m_config.freq)}
@@ -298,34 +353,13 @@ def segtrain(ctx, **kwargs):
     cbs.append(checkpoint_callback)
 
     if resume:
-        data_module = BLLASegmentationDataModule.load_from_checkpoint(resume, weights_only=False)
+        data_module = dm_cls.load_from_checkpoint(resume, weights_only=False)
     else:
-        data_module = BLLASegmentationDataModule(dm_config)
+        data_module = dm_cls(dm_config)
 
-    from rich.console import Console
-    from rich.table import Table
-
-    ds = data_module.train_set.dataset
-    canonical = ds.canonical_class_mapping
-    merged = ds.merged_classes
-
-    table = Table(title='Training Class Summary')
-    table.add_column('Category')
-    table.add_column('Class')
-    table.add_column('Label Index', justify='right')
-    table.add_column('Merged With')
-    table.add_column('Count', justify='right')
-
-    for section in ('baselines', 'regions'):
-        for cls_name, idx in canonical[section].items():
-            aliases = merged[section].get(cls_name, [])
-            merged_str = ', '.join(aliases) if aliases else ''
-            count = ds.class_stats[section].get(cls_name, 0)
-            for alias in aliases:
-                count += ds.class_stats[section].get(alias, 0)
-            table.add_row(section, cls_name, str(idx), merged_str, str(count))
-
-    Console(stderr=True).print(table)
+    ds = getattr(getattr(data_module, 'train_set', None), 'dataset', None)
+    if hasattr(ds, 'canonical_class_mapping'):
+        _print_class_summary(ds)
 
     trainer = KrakenTrainer(accelerator=ctx.meta['accelerator'],
                             devices=ctx.meta['device'],
@@ -339,9 +373,8 @@ def segtrain(ctx, **kwargs):
                             callbacks=cbs,
                             gradient_clip_val=m_config.gradient_clip_val,
                             num_sanity_val_steps=0,
-                            use_distributed_sampler=False,
-                            pl_logger=params.get('pl_logger'),
-                            log_dir=params.get('log_dir'),
+                            pl_logger=p['pl_logger'],
+                            log_dir=p['log_dir'],
                             wandb_project=ctx.meta['wandb_project'],
                             **val_check_interval)
 
@@ -349,15 +382,15 @@ def segtrain(ctx, **kwargs):
         if load:
             message(f'Loading from checkpoint {load}.')
             if load.endswith('ckpt'):
-                model = BLLASegmentationModel.load_from_checkpoint(load, config=m_config, weights_only=False)
+                model = module_cls.load_from_checkpoint(load, config=m_config, weights_only=False)
             else:
-                model = BLLASegmentationModel.load_from_weights(load, config=m_config)
+                model = module_cls.load_from_weights(load, config=m_config)
         elif resume:
             message(f'Resuming from checkpoint {resume}.')
-            model = BLLASegmentationModel.load_from_checkpoint(resume, config=m_config, weights_only=False)
+            model = module_cls.load_from_checkpoint(resume, config=m_config, weights_only=False)
         else:
             message('Initializing new model.')
-            model = BLLASegmentationModel(m_config)
+            model = module_cls(m_config)
 
     with threadpool_limits(limits=ctx.meta['num_threads']):
         if resume:
@@ -365,6 +398,9 @@ def segtrain(ctx, **kwargs):
         else:
             trainer.fit(model, data_module)
 
+    if not checkpoint_callback.best_model_path or checkpoint_callback.best_model_score is None:
+        logger.warning('No checkpoint was saved during training; skipping conversion to weights file.')
+        return
     score = checkpoint_callback.best_model_score.item()
     weight_path = Path(checkpoint_callback.best_model_path).with_name(f'best_{score:.4f}.{m_config.weights_format}')
     opath = convert_models([checkpoint_callback.best_model_path], weight_path, weights_format=m_config.weights_format)
@@ -397,6 +433,11 @@ def segtrain(ctx, **kwargs):
                    'many-to-one mapping from the training checkpoint (falls '
                    'back to `canonical` for weights files), `canonical` uses '
                    'the one-to-one mapping, `custom` uses user-provided mappings.')
+@click.option('-O', '--option', 'extra_options', multiple=True, metavar='KEY=VALUE', show_default=False,
+              help='Model-specific option as key=value, setting a field of the '
+                   'blla training or test data configuration. May be repeated. '
+                   'Values are parsed as JSON literals, unparseable values are '
+                   'used as strings.')
 @click.option('--line-class-mapping', type=click.UNPROCESSED, hidden=True)
 @click.option('--region-class-mapping', type=click.UNPROCESSED, hidden=True)
 @click.argument('test_set', nargs=-1, callback=_expand_gt, type=click.Path(exists=False, dir_okay=False))
@@ -419,15 +460,18 @@ def segtest(ctx, **kwargs):
 
     params['test_data'] = test_set
 
+    from kraken.train import (KrakenTrainer, BLLASegmentationModel,
+                              BLLASegmentationDataModule)
+    from kraken.configs import BLLASegmentationTrainingConfig, BLLASegmentationTestDataConfig
+
+    params.pop('extra_options')
+    params.update(_arch_extra_options(ctx, 'blla', BLLASegmentationTrainingConfig, BLLASegmentationTestDataConfig))
+
     # parse custom class mappings
     if isinstance(line_cls_map := params.get('line_class_mapping'), list):
         params['line_class_mapping'] = _create_class_map(line_cls_map)
     if isinstance(region_cls_map := params.get('region_class_mapping'), list):
         params['region_class_mapping'] = _create_class_map(region_cls_map)
-
-    from kraken.train import (KrakenTrainer, BLLASegmentationModel,
-                              BLLASegmentationDataModule)
-    from kraken.configs import BLLASegmentationTrainingConfig, BLLASegmentationTestDataConfig
 
     trainer = KrakenTrainer(accelerator=ctx.meta['accelerator'],
                             devices=ctx.meta['device'],

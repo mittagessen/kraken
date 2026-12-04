@@ -17,6 +17,7 @@ ALTO XML parsing.
 """
 import logging
 from collections import defaultdict
+from lxml import etree
 
 from kraken.containers import BBoxLine, BaselineLine, Region
 from kraken.lib.xml.common import alto_regions, parse_alto_pointstype
@@ -120,9 +121,9 @@ def parse_alto(doc, filename, linetype):
 
     page_default_lang = page.get('LANG')
 
-    # find all image regions in order
+    # find all image regions in order (including blocks nested inside ComposedBlock)
     regions = []
-    for el in doc.iterfind('./{*}Layout/{*}Page/{*}PrintSpace/{*}*'):
+    for el in doc.iterfind('./{*}Layout/{*}Page/{*}PrintSpace//{*}*'):
         for block_type in alto_regions.keys():
             if el.tag.endswith(block_type):
                 regions.append(el)
@@ -222,7 +223,10 @@ def parse_alto(doc, filename, linetype):
 
             text = ''
             for el in line.xpath(".//*[local-name() = 'String'] | .//*[local-name() = 'SP']"):
-                text += el.get('CONTENT') if el.get('CONTENT') else ' '
+                if el.tag.endswith('SP'):
+                    text += ' '
+                elif el.get('CONTENT'):
+                    text += el.get('CONTENT')
 
             # Build string_to_line_map
             for string_el in line.iterfind('./{*}String'):
@@ -274,24 +278,24 @@ def parse_alto(doc, filename, linetype):
     raw_orders = {}
     ro_el = doc.find('.//{*}ReadingOrder')
     if ro_el is not None:
-        reading_orders = ro_el.getchildren()
+        reading_orders = list(ro_el.iterchildren(tag=etree.Element))
         # UnorderedGroup at top-level => treated as multiple reading orders
         if len(reading_orders) == 1 and reading_orders[0].tag.endswith('UnorderedGroup'):
-            reading_orders = reading_orders[0].getchildren()
+            reading_orders = list(reading_orders[0].iterchildren(tag=etree.Element))
 
         def _parse_group(el):
             _ro = []
             if el.tag.endswith('UnorderedGroup'):
                 # Nested UnorderedGroup: flatten in document order with warning
                 logger.warning('Nested UnorderedGroup found in reading order, flattening in document order.')
-                for child in el.iterchildren():
+                for child in el.iterchildren(tag=etree.Element):
                     child_result = _parse_group(child)
                     if isinstance(child_result, list):
                         _ro.extend(child_result)
                     else:
                         _ro.append(child_result)
             elif el.tag.endswith('OrderedGroup'):
-                for child in el.iterchildren():
+                for child in el.iterchildren(tag=etree.Element):
                     child_result = _parse_group(child)
                     if isinstance(child_result, list):
                         _ro.extend(child_result)

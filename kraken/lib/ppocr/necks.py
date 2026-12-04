@@ -22,6 +22,7 @@ sequence.
 """
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 __all__ = ['Im2Seq', 'ReshapeNeck', 'LightSVTRNeck', 'build_neck']
 
@@ -103,14 +104,14 @@ class Attention(nn.Module):
     def forward(self, x, mask=None):
         B, N, C = x.shape
         qkv = self.qkv(x).reshape(B, N, 3, self.num_heads, self.head_dim).permute(2, 0, 3, 1, 4)
-        q, k, v = qkv[0] * self.scale, qkv[1], qkv[2]
-        attn = q @ k.transpose(-2, -1)
-        if mask is not None:
-            # mask: (B, N) bool, True == valid key; forbid attending to padded keys
-            attn = attn.masked_fill(~mask[:, None, None, :], float('-inf'))
-        attn = attn.softmax(dim=-1)
-        attn = self.attn_drop(attn)
-        x = (attn @ v).transpose(1, 2).reshape(B, N, C)
+        q, k, v = qkv.unbind(0)
+        # mask: (B, N) bool, True == valid key; forbid attending to padded keys
+        attn_mask = mask[:, None, None, :] if mask is not None else None
+        x = F.scaled_dot_product_attention(q, k, v,
+                                           attn_mask=attn_mask,
+                                           dropout_p=self.attn_drop.p if self.training else 0.0,
+                                           scale=self.scale)
+        x = x.transpose(1, 2).reshape(B, N, C)
         return self.proj_drop(self.proj(x))
 
 

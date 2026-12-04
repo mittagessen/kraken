@@ -25,7 +25,6 @@ from torch.utils.data import Dataset
 
 from kraken.lib.xml import XMLPage
 from kraken.lib.dataset.utils import _get_type
-from kraken.lib.exceptions import KrakenInputException
 
 if TYPE_CHECKING:
     from os import PathLike
@@ -114,6 +113,9 @@ class PairWiseROSet(Dataset):
 
         self.data = []
 
+        if level not in ('baselines', 'regions'):
+            raise ValueError(f'Invalid RO type {level}')
+
         if mode in ['alto', 'page', 'xml']:
             docs = []
             for file in files:
@@ -123,12 +125,10 @@ class PairWiseROSet(Dataset):
                         if not ro_id:
                             ro_id = 'line_implicit'
                         order = doc.get_sorted_lines(ro_id)
-                    elif level == 'regions':
+                    else:
                         if not ro_id:
                             ro_id = 'region_implicit'
                         order = doc.get_sorted_regions(ro_id)
-                    else:
-                        raise ValueError(f'Invalid RO type {level}')
                     _order = []
                     for el in order:
                         tag = _get_type(el.tags)
@@ -138,13 +138,13 @@ class PairWiseROSet(Dataset):
                             self.class_stats[tag] += 1
                         except KeyError:
                             continue
-                    docs.append((doc.image_size, _order))
-                except KrakenInputException as e:
-                    logger.warning(e)
+                    docs.append((file, doc.image_size, _order))
+                except Exception as e:
+                    logger.warning(f'Failed to parse {file}: {e}')
                     continue
 
             num_classes = _num_classes_from_mapping(self.class_mapping)
-            for image_size, order in docs:
+            for file, image_size, order in docs:
                 # traverse RO and substitute features.
                 sorted_lines = []
                 for element in order:
@@ -155,7 +155,7 @@ class PairWiseROSet(Dataset):
                     self.data.append(sorted_lines)
                     self._num_pairs += int(factorial(len(sorted_lines)) / factorial(len(sorted_lines) - 2))
                 else:
-                    logger.info(f'Page {doc} has less than 2 lines. Skipping')
+                    logger.info(f'Page {file} has less than 2 lines. Skipping')
         else:
             raise Exception('invalid dataset mode')
 
@@ -243,6 +243,9 @@ class PageWiseROSet(Dataset):
 
         self.data = []
 
+        if level not in ('baselines', 'regions'):
+            raise ValueError(f'Invalid RO type {level}')
+
         if mode in ['alto', 'page', 'xml']:
             docs = []
             for file in files:
@@ -252,12 +255,10 @@ class PageWiseROSet(Dataset):
                         if not ro_id:
                             ro_id = 'line_implicit'
                         order = doc.get_sorted_lines(ro_id)
-                    elif level == 'regions':
+                    else:
                         if not ro_id:
                             ro_id = 'region_implicit'
                         order = doc.get_sorted_regions(ro_id)
-                    else:
-                        raise ValueError(f'Invalid RO type {level}')
                     _order = []
                     for el in order:
                         tag = _get_type(el.tags)
@@ -267,13 +268,13 @@ class PageWiseROSet(Dataset):
                             self.class_stats[tag] += 1
                         except KeyError:
                             continue
-                    docs.append((doc.image_size, _order))
-                except KrakenInputException as e:
-                    logger.warning(e)
+                    docs.append((file, doc.image_size, _order))
+                except Exception as e:
+                    logger.warning(f'Failed to parse {file}: {e}')
                     continue
 
             num_classes = _num_classes_from_mapping(self.class_mapping)
-            for image_size, order in docs:
+            for file, image_size, order in docs:
                 # traverse RO and substitute features.
                 sorted_lines = []
                 for element in order:
@@ -283,7 +284,7 @@ class PageWiseROSet(Dataset):
                 if len(sorted_lines) > 1:
                     self.data.append(sorted_lines)
                 else:
-                    logger.info(f'Page {doc} has less than 2 lines. Skipping')
+                    logger.info(f'Page {file} has less than 2 lines. Skipping')
         else:
             raise Exception('invalid dataset mode')
 
