@@ -367,4 +367,3 @@ class TestOCRRecordReorder(unittest.TestCase):
         self.assertEqual(rec_bx[1:1], ('', (), 0.0))
         with self.assertRaises(IndexError):
             _ = rec_bx[-4]
-

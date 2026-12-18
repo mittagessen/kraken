@@ -271,9 +271,8 @@ class SegmentationTaskModel(nn.Module):
                                                 model=region_ro,
                                                 im_size=im_size,
                                                 class_mapping=(
-                                                    region_ro.user_metadata.get('class_mapping') or 
-                                                    seg_class_mapping.get('regions', {}))
-                                               )
+                                                    region_ro.user_metadata.get('class_mapping') or
+                                                    seg_class_mapping.get('regions', {})))
             if region_order is not None:
                 ordered_regions = [all_regions[i] for i in region_order]
             else:
