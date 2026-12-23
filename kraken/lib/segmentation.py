@@ -75,14 +75,22 @@ def _reading_order(lines: Sequence[tuple[slice, slice]], text_direction: Literal
 
     order = np.zeros((len(lines), len(lines)), 'B')
 
+    def _overlap(a, b):
+        return min(a.stop, b.stop) - max(a.start, b.start)
+
+    def _side_by_side(u, v):
+        # neighboring columns can have slightly overlapping bounding boxes
+        return (_overlap(u[1], v[1]) <= 0.1 * min(u[1].stop - u[1].start, v[1].stop - v[1].start) and
+                _overlap(u[0], v[0]) > 0.5 * min(u[0].stop - u[0].start, v[0].stop - v[0].start))
+
     def _x_overlaps(u, v):
-        return u[1].start < v[1].stop and u[1].stop > v[1].start
+        return _overlap(u[1], v[1]) > 0 and not _side_by_side(u, v)
 
     def _above(u, v):
         return u[0].start < v[0].start
 
     def _left_of(u, v):
-        return u[1].stop <= v[1].start
+        return u[1].start + u[1].stop < v[1].start + v[1].stop
 
     def _separates(w, u, v):
         if w == u or w == v:
