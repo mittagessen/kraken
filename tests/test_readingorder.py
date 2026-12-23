@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 import shapely.geometry as geom
 
-from kraken.containers import BBoxLine
-from kraken.lib.segmentation import is_in_region, reading_order, topsort
+from kraken.containers import BaselineLine, BBoxLine, Region
+from kraken.lib.segmentation import is_in_region, polygonal_reading_order, reading_order, topsort
 
 
 def bbox_from_polygon(polygon: Sequence[Tuple[int, int]]) -> BBoxLine:
@@ -156,6 +156,36 @@ class TestReadingOrder(unittest.TestCase):
             BBoxLine(id='r2', bbox=(150, 30, 250, 40)),
         ]
         self.assertEqual(reading_order(lines, 'rl'), [2, 3, 0, 1])
+
+    def _order_columns(self, left, right, text_direction):
+        """
+        Orders two regions (x0, y0, x1, y1) containing two lines each.
+        """
+        lines, regions = [], []
+        for name, (x0, y0, x1, y1) in (('l', left), ('r', right)):
+            regions.append(Region(id=name, boundary=[(x0, y0), (x1, y0), (x1, y1), (x0, y1)]))
+            for idx, y in enumerate((y0 + 50, y0 + 150)):
+                lines.append(BaselineLine(id=f'{name}{idx}', baseline=[(x0 + 20, y), (x1 - 20, y + 3)], boundary=None))
+        return polygonal_reading_order(lines, text_direction, regions)
+
+    def test_order_overlapping_columns(self):
+        """
+        Slightly overlapping columns follow the text direction, whichever starts higher.
+        """
+        for offset in (-27, 0, 27):
+            left, right = (200, 300 + offset, 1015, 2000), (1000, 300, 1800, 2000)
+            with self.subTest(offset=offset):
+                self.assertEqual(self._order_columns(left, right, 'rl'), [2, 3, 0, 1])
+                self.assertEqual(self._order_columns(left, right, 'lr'), [0, 1, 2, 3])
+
+    def test_order_overlapping_stacked_regions(self):
+        """
+        Slightly overlapping regions below each other are still ordered top to bottom.
+        """
+        left, right = (200, 900, 1015, 2000), (1000, 300, 1800, 800)
+        for text_direction in ('lr', 'rl'):
+            with self.subTest(text_direction=text_direction):
+                self.assertEqual(self._order_columns(left, right, text_direction), [2, 3, 0, 1])
 
     def test_order_real_reverse(self):
         """
